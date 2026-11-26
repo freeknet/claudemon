@@ -1,0 +1,74 @@
+[package]
+name = "claudemon"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Terminal monitor for which Claude Code sessions are burning tokens"
+authors = ["Lawrence Norton"]
+license = "MIT"
+repository = "https://github.com/lnorton89/claudemon"
+readme = "README.md"
+keywords = ["claude", "tui", "tokens", "monitor"]
+categories = ["command-line-utilities", "development-tools"]
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = "0.29"
+jiff = { version = "1", features = ["serde"] }
+log = "0.4"
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2"
+
+[lints.rust]
+warnings = "deny"
+dead_code = "deny"
+non_snake_case = "deny"
+non_upper_case_globals = "deny"
+non_camel_case_types = "deny"
+unused_variables = "deny"
+unused_imports = "forbid"
+unused_must_use = "forbid"
+unreachable_patterns = "forbid"
+unreachable_pub = "forbid"
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+wildcard_enum_match_arm = "deny"
+match_wildcard_for_single_variants = "deny"
+match_wild_err_arm = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+ignored_unit_patterns = "deny"
+allow_attributes = "deny"
+missing_safety_doc = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+
+# Optimised but quick to rebuild: `cargo run --profile release-fast`.
+[profile.release-fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 16
+
+[profile.release-fast.package.claudemon]
+codegen-units = 256
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
