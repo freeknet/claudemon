@@ -268,19 +268,25 @@ fn session_cell(
 
 /// `title` with an arrow when the table is sorted by `sort`.
 fn sort_mark(app: &App, sort: Sort, title: &'static str) -> &'static str {
-    let (current, _) = app.sort();
+    let (current, reversed) = app.sort();
     if current != sort {
         return title;
     }
     // Static strings keep `Column` free of allocation; the set is small.
-    match title {
-        "LOAD/MIN" => "LOAD/MIN▾",
-        "$/HOUR" => "$/HOUR▾",
-        "5H" => "5H▾",
-        "TODAY" => "TODAY▾",
-        "CTX" => "CTX▾",
-        "LAST" => "LAST▾",
-        other => other,
+    match (title, reversed) {
+        ("LOAD/MIN", false) => "LOAD/MIN▾",
+        ("LOAD/MIN", true) => "LOAD/MIN▴",
+        ("$/HOUR", false) => "$/HOUR▾",
+        ("$/HOUR", true) => "$/HOUR▴",
+        ("5H", false) => "5H▾",
+        ("5H", true) => "5H▴",
+        ("TODAY", false) => "TODAY▾",
+        ("TODAY", true) => "TODAY▴",
+        ("CTX", false) => "CTX▾",
+        ("CTX", true) => "CTX▴",
+        ("LAST", false) => "LAST▾",
+        ("LAST", true) => "LAST▴",
+        (other, _) => other,
     }
 }
 

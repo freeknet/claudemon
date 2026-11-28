@@ -13,8 +13,9 @@
 //! `<config>/projects/<project-slug>/<session-id>.jsonl`. [`Store::refresh`]
 //! walks that tree and reads only the bytes appended to each file since the
 //! last call; a partially written last line is left for the next one.
-//! Subagent transcripts sit beside their parent's but are skipped, because
-//! the parent's transcript already carries their usage (marked sidechain).
+//! Subagents write their own transcripts under
+//! `<project-slug>/<session-id>/subagents/`; each is followed like a session
+//! and folded into its parent's snapshot, counted as sidechain requests.
 //!
 //! Everything the UI shows is computed on demand from the summed state by
 //! [`Store::snapshots`], [`Store::totals`], [`Store::daily`] and
@@ -24,6 +25,7 @@ mod cache;
 mod live;
 mod transcript;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -190,9 +192,19 @@ impl Store {
                     continue;
                 }
                 let id = id.to_owned();
-                present.insert(path.clone());
-                if let Err(error) = self.ingest(&path, &id, &slug) {
-                    log::warn!("skipping {} this pass: {error}", path.display());
+                // Subagents write their own transcripts beside the session,
+                // under `<session-id>/subagents/`; they are folded into it.
+                let mut transcripts = vec![path];
+                if let Ok(agents) = fs::read_dir(project_dir.join(&id).join("subagents")) {
+                    transcripts.extend(agents.flatten().map(|agent| agent.path()).filter(
+                        |agent| agent.extension().and_then(|ext| ext.to_str()) == Some("jsonl"),
+                    ));
+                }
+                for transcript in transcripts {
+                    present.insert(transcript.clone());
+                    if let Err(error) = self.ingest(&transcript, &id, &slug) {
+                        log::warn!("skipping {} this pass: {error}", transcript.display());
+                    }
                 }
             }
         }
@@ -280,17 +292,37 @@ impl Store {
         let window_ms = i64::try_from(window.as_millis())
             .unwrap_or(i64::MAX)
             .max(1_000);
-        let mut out: Vec<Snapshot> = self
-            .files
-            .values()
-            .filter_map(|tracked| {
-                let data = &tracked.data;
+        let mut subagents: HashMap<&str, Vec<&SessionData>> = HashMap::new();
+        let mut sessions: Vec<&SessionData> = Vec::new();
+        for (path, tracked) in &self.files {
+            if is_subagent(path) {
+                subagents
+                    .entry(tracked.data.id.as_str())
+                    .or_default()
+                    .push(&tracked.data);
+            } else {
+                sessions.push(&tracked.data);
+            }
+        }
+        let mut out: Vec<Snapshot> = sessions
+            .into_iter()
+            .filter_map(|data| {
+                let data: Cow<'_, SessionData> = match subagents.get(data.id.as_str()) {
+                    Some(agents) => {
+                        let mut merged = data.clone();
+                        for agent in agents {
+                            merged.absorb(agent);
+                        }
+                        Cow::Owned(merged)
+                    }
+                    None => Cow::Borrowed(data),
+                };
                 let live = self.live.get(&data.id);
                 let age_ms = (now - data.last_ms).max(0);
                 let visible = self.include_all
                     || live.is_some()
                     || (data.requests > 0 && age_ms <= VISIBLE_IDLE_MS);
-                visible.then(|| snapshot(data, live, now, window_ms, &calendar))
+                visible.then(|| snapshot(&data, live, now, window_ms, &calendar))
             })
             .collect();
         out.sort_by(|a, b| {
@@ -494,6 +526,13 @@ fn trend(samples: &[Sample], now: i64) -> Vec<u64> {
     bins
 }
 
+/// Whether a transcript belongs to a subagent (it sits in a `subagents/` directory).
+fn is_subagent(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "subagents")
+}
+
 /// The last non-empty component of a path, splitting on both `/` and `\`:
 /// a transcript written on Windows names its cwd with backslashes, which
 /// `Path` on other platforms does not treat as separators.
@@ -602,8 +641,37 @@ mod tests {
         assert!(session.load_per_min > 0.0, "recent requests produce a rate");
         assert!(session.cost_today > 0.0, "known models are priced");
 
+        let agents = projects.join(ID).join("subagents");
+        fs::create_dir_all(&agents)?;
+        let agent_line = line("msg_agent", 10).replacen('{', r#"{"isSidechain":true,"#, 1);
+        fs::write(
+            agents.join("agent-a1.jsonl"),
+            format!(
+                "{agent_line}
+"
+            ),
+        )?;
+        reopened.refresh();
+        let snapshots = reopened.snapshots(Duration::from_secs(300));
+        let session = snapshots
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no session"))?;
+        assert_eq!(snapshots.len(), 1, "a subagent is not a session of its own");
+        assert_eq!(
+            session.requests, 3,
+            "subagent requests count toward the session"
+        );
+        assert_eq!(
+            session.sidechain_requests, 1,
+            "and are marked as subagent requests"
+        );
+        assert_eq!(session.totals.output, 70, "subagent tokens are summed in");
+
         let totals = reopened.totals();
-        assert_eq!(totals.today.requests, 2, "today's totals include both");
+        assert_eq!(
+            totals.today.requests, 3,
+            "today's totals include the subagent"
+        );
         let models = reopened.models();
         assert_eq!(
             models.first().map(|m| m.model.as_str()),
@@ -614,7 +682,7 @@ mod tests {
         assert_eq!(daily.len(), 7, "a week of days, empty ones included");
         assert_eq!(
             daily.last().map(|d| d.totals.requests),
-            Some(2),
+            Some(3),
             "today is last"
         );
         let _ = fs::remove_dir_all(&dir);
