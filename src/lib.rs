@@ -32,6 +32,7 @@ mod logging;
 mod pricing;
 mod report;
 mod snapshot;
+mod sources;
 mod store;
 mod terminal;
 mod ui;
@@ -43,7 +44,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use app::{Action, App, Command, Data, Mode, Settings};
+use app::{Action, App, Command, Mode, Settings};
+use sources::{Query, Sources, Target, WslFilter};
 use store::Store;
 
 /// How often the loop wakes when nothing happens: often enough for the
@@ -131,6 +133,20 @@ struct Cli {
     /// Write a commented config file to the config path and exit
     #[arg(long)]
     init_config: bool,
+
+    /// Also read a remote machine's sessions over ssh (repeatable; the host
+    /// needs claudemon installed)
+    #[arg(long, value_name = "HOST")]
+    ssh: Vec<String>,
+
+    /// Also read the sessions in running WSL distributions (Windows)
+    #[arg(long)]
+    wsl: bool,
+
+    /// Print one JSON snapshot per line, every interval, until stdout
+    /// closes. This is what an SSH source runs on the remote host.
+    #[arg(long, conflicts_with_all = ["once", "json"])]
+    stream: bool,
 }
 
 /// Everything resolved from flags, the config file and defaults.
@@ -140,6 +156,67 @@ struct Resolved {
     interval: Duration,
     claude_dir: PathBuf,
     days: usize,
+    wsl: Option<WslFilter>,
+    targets: Vec<Target>,
+}
+
+impl Resolved {
+    /// What every source is asked for.
+    fn query(&self) -> Query {
+        Query {
+            window: self.settings.window,
+            interval: self.interval,
+            days: self.days,
+            all: self.settings.all,
+        }
+    }
+}
+
+/// The WSL filter and SSH targets from `--wsl`, `--ssh` and `[[source]]`.
+fn resolve_sources(
+    cli: &Cli,
+    file: &config::Config,
+) -> anyhow::Result<(Option<WslFilter>, Vec<Target>)> {
+    let mut all_distros = cli.wsl;
+    let mut distros: Vec<String> = Vec::new();
+    let mut targets: Vec<Target> = Vec::new();
+    for host in &cli.ssh {
+        targets.push(Target::new(host, None)?);
+    }
+    for (index, source) in file.sources.iter().enumerate() {
+        let number = index + 1;
+        match (&source.wsl, &source.ssh) {
+            (Some(wsl), None) => {
+                if source.command.is_some() {
+                    anyhow::bail!("config [[source]] #{number}: `command` applies only to ssh");
+                }
+                let wsl = wsl.trim();
+                if wsl.eq_ignore_ascii_case("auto") || wsl.eq_ignore_ascii_case("all") {
+                    all_distros = true;
+                } else if !wsl.is_empty() {
+                    distros.push(wsl.to_owned());
+                }
+            }
+            (None, Some(host)) => {
+                let target = Target::new(host, source.command.as_deref())
+                    .map_err(|error| anyhow::anyhow!("config [[source]] #{number}: {error}"))?;
+                targets.push(target);
+            }
+            (Some(_), Some(_)) | (None, None) => {
+                anyhow::bail!("config [[source]] #{number} needs exactly one of `wsl` or `ssh`");
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    targets.retain(|target| seen.insert(target.host.clone()));
+    let wsl = if all_distros {
+        Some(WslFilter::All)
+    } else if distros.is_empty() {
+        None
+    } else {
+        Some(WslFilter::Only(distros))
+    };
+    Ok((wsl, targets))
 }
 
 /// Merges flags over the config file over the defaults.
@@ -156,7 +233,10 @@ fn resolve(cli: &Cli, file: &config::Config) -> anyhow::Result<Resolved> {
     if !interval.is_finite() {
         anyhow::bail!("the interval must be a number of seconds, not {interval}");
     }
+    let (wsl, targets) = resolve_sources(cli, file)?;
     Ok(Resolved {
+        wsl,
+        targets,
         settings: Settings {
             window,
             budget,
@@ -220,19 +300,32 @@ where
     } else {
         store::default_cache_path()
     };
-    let mut store = Store::new(
+    let local = Store::new(
         resolved.claude_dir.clone(),
         resolved.settings.all,
         cache_path,
     );
 
+    if cli.stream {
+        // A remote host's half of an SSH source: this machine only, never
+        // its own configured sources, so two hosts cannot loop.
+        return stream(local, &resolved);
+    }
+
+    let mut sources = Sources::new(
+        resolved.query(),
+        Some(local),
+        resolved.wsl.clone(),
+        resolved.targets.clone(),
+    );
     let stdout_is_terminal = std::io::stdout().is_terminal();
     if cli.json || cli.once || !stdout_is_terminal {
-        store.refresh();
-        if let Err(error) = store.save_cache(true) {
-            eprintln!("claudemon: could not save the parse cache: {error:#}");
+        sources.refresh();
+        sources.save_caches(true);
+        if sources.has_remote() {
+            sources.wait_for_remotes(Duration::from_secs(20));
         }
-        let data = collect(&store, &resolved);
+        let data = sources.collect();
         let context = report::Context {
             window: resolved.settings.window,
             budget: resolved.settings.budget,
@@ -247,32 +340,44 @@ where
     }
 
     logging::init();
-    log::info!("reading {}", store.config_dir().display());
-    let outcome = interactive(&mut store, &resolved);
-    if let Err(error) = store.save_cache(true) {
-        log::warn!("could not save the parse cache: {error:#}");
-    }
+    log::info!("reading {}", resolved.claude_dir.display());
+    let outcome = interactive(&mut sources, &resolved);
+    sources.save_caches(true);
     outcome.map(|()| ExitCode::SUCCESS)
 }
 
-/// Everything the UI and reports show, read from the store now.
-fn collect(store: &Store, resolved: &Resolved) -> Data {
-    Data {
-        sessions: store.snapshots(resolved.settings.window),
-        totals: store.totals(),
-        daily: store.daily(resolved.days),
-        models: store.models(),
+/// `--stream`: one JSON frame per interval on stdout until it closes.
+fn stream(mut store: Store, resolved: &Resolved) -> anyhow::Result<ExitCode> {
+    use std::io::Write as _;
+    let query = resolved.query();
+    let mut stdout = std::io::stdout().lock();
+    loop {
+        store.refresh();
+        if let Err(error) = store.save_cache(false) {
+            eprintln!("claudemon: could not save the parse cache: {error:#}");
+        }
+        let frame = sources::encode(&sources::SourceData::from_store(&store, &query))?;
+        // The reader going away (ssh closed) is the normal way out.
+        if writeln!(stdout, "{frame}")
+            .and_then(|()| stdout.flush())
+            .is_err()
+        {
+            break;
+        }
+        std::thread::sleep(resolved.interval);
     }
+    if let Err(error) = store.save_cache(true) {
+        eprintln!("claudemon: could not save the parse cache: {error:#}");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
-/// Re-reads the transcripts and hands the result to the app, announcing
-/// any session that has just crossed the budget.
-fn refresh(store: &mut Store, app: &mut App, resolved: &Resolved) {
-    store.refresh();
-    if let Err(error) = store.save_cache(false) {
-        log::warn!("could not save the parse cache: {error:#}");
-    }
-    let crossed = app.set_data(collect(store, resolved));
+/// Re-reads every source and hands the result to the app, announcing any
+/// session that has just crossed the budget.
+fn refresh(sources: &mut Sources, app: &mut App) {
+    sources.refresh();
+    sources.save_caches(false);
+    let crossed = app.set_data(sources.collect());
     if let Some(first) = crossed.first() {
         let more = match crossed.len() {
             1 => String::new(),
@@ -288,12 +393,12 @@ fn refresh(store: &mut Store, app: &mut App, resolved: &Resolved) {
 }
 
 /// The TUI: runs until the user quits.
-fn interactive(store: &mut Store, resolved: &Resolved) -> anyhow::Result<()> {
+fn interactive(sources: &mut Sources, resolved: &Resolved) -> anyhow::Result<()> {
     // The guard restores the terminal when it drops, so every `?` below
     // leaves the user with a working shell.
     let (_guard, mut terminal) = terminal::enter()?;
     let mut app = App::new(resolved.settings);
-    refresh(store, &mut app, resolved);
+    refresh(sources, &mut app);
     let mut last_refresh = Instant::now();
     let mut events = event::Events::new(TICK);
 
@@ -307,7 +412,7 @@ fn interactive(store: &mut Store, resolved: &Resolved) -> anyhow::Result<()> {
             event::Event::Tick => {
                 app.update(Action::Tick);
                 if !app.paused() && last_refresh.elapsed() >= resolved.interval {
-                    refresh(store, &mut app, resolved);
+                    refresh(sources, &mut app);
                     last_refresh = Instant::now();
                 }
                 None
@@ -337,13 +442,13 @@ fn interactive(store: &mut Store, resolved: &Resolved) -> anyhow::Result<()> {
         match command {
             None => {}
             Some(Command::Refresh) => {
-                refresh(store, &mut app, resolved);
+                refresh(sources, &mut app);
                 last_refresh = Instant::now();
                 app.notify("refreshed");
             }
             Some(Command::IncludeAll(all)) => {
-                store.set_include_all(all);
-                refresh(store, &mut app, resolved);
+                sources.set_include_all(all);
+                refresh(sources, &mut app);
                 last_refresh = Instant::now();
             }
             Some(Command::Copy(text)) => {
@@ -398,6 +503,40 @@ mod tests {
         assert!(
             (flagged.settings.budget - 9_000.0).abs() < 1e-9,
             "flag budget"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sources_come_from_flags_and_config() -> anyhow::Result<()> {
+        let file = config::parse(
+            "[[source]]\nwsl = \"Debian\"\n[[source]]\nssh = \"devbox\"\ncommand = \"cm\"\n",
+        )?;
+        let cli = Cli::try_parse_from(["claudemon", "--ssh", "pi", "--ssh", "devbox"])?;
+        let resolved = resolve(&cli, &file)?;
+        assert_eq!(
+            resolved.wsl,
+            Some(super::WslFilter::Only(vec!["Debian".to_owned()])),
+            "a named distribution"
+        );
+        let hosts: Vec<&str> = resolved.targets.iter().map(|t| t.host.as_str()).collect();
+        assert_eq!(hosts, ["pi", "devbox"], "flags first, duplicates dropped");
+
+        let with_flag = resolve(&Cli::try_parse_from(["claudemon", "--wsl"])?, &file)?;
+        assert_eq!(
+            with_flag.wsl,
+            Some(super::WslFilter::All),
+            "--wsl reads every distribution"
+        );
+
+        let both = config::parse("[[source]]\nwsl = \"auto\"\nssh = \"x\"\n")?;
+        assert!(
+            resolve(&Cli::try_parse_from(["claudemon"])?, &both).is_err(),
+            "a source must be one kind"
+        );
+        assert!(
+            Cli::try_parse_from(["claudemon", "--stream", "--json"]).is_err(),
+            "--stream stands alone"
         );
         Ok(())
     }

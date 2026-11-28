@@ -24,7 +24,7 @@ use super::widgets::{self, Column, DataTable};
 use crate::app::{App, Sort, View};
 use crate::format;
 use crate::pricing;
-use crate::snapshot::{SessionState, Snapshot};
+use crate::snapshot::{SessionState, Snapshot, SourceHealth};
 
 /// Draws the current view's table in a titled panel.
 pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
@@ -35,6 +35,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
         View::Projects => projects(app, inner.width),
         View::Models => models(app, inner.width),
         View::History => history(app, inner.width),
+        View::Sources => sources(app, inner.width),
     };
     table.draw(frame, inner);
 }
@@ -82,6 +83,7 @@ enum SessionColumn {
     Flag,
     Name,
     Project,
+    Source,
     State,
     Load,
     Gauge,
@@ -95,10 +97,11 @@ enum SessionColumn {
 }
 
 /// Session columns with the inner width at which each appears.
-const SESSION_COLUMNS: [(SessionColumn, u16); 13] = [
+const SESSION_COLUMNS: [(SessionColumn, u16); 14] = [
     (SessionColumn::Flag, 0),
     (SessionColumn::Name, 0),
     (SessionColumn::Project, 92),
+    (SessionColumn::Source, 104),
     (SessionColumn::State, 0),
     (SessionColumn::Load, 0),
     (SessionColumn::Gauge, 0),
@@ -113,14 +116,27 @@ const SESSION_COLUMNS: [(SessionColumn, u16); 13] = [
 
 /// The sessions table.
 fn sessions(app: &App, width: u16) -> DataTable {
+    // The source column only earns its width when there is more than one.
+    let several_sources = app.data().sources.len() > 1;
+    let source_width = app
+        .data()
+        .sources
+        .iter()
+        .map(|source| u16::try_from(source.name.chars().count()).unwrap_or(u16::MAX))
+        .max()
+        .unwrap_or(6)
+        .clamp(6, 16);
     let shown: Vec<SessionColumn> = SESSION_COLUMNS
         .iter()
-        .filter(|(_, at)| width >= *at)
+        .filter(|(column, at)| {
+            width >= *at && (*column != SessionColumn::Source || several_sources)
+        })
         .map(|(column, _)| *column)
         .collect();
     let fixed_width = |column: SessionColumn| match column {
         SessionColumn::Flag => 1,
         SessionColumn::Name | SessionColumn::Project => 0,
+        SessionColumn::Source => source_width,
         SessionColumn::State => 7,
         SessionColumn::Load => 9,
         SessionColumn::Gauge => 8,
@@ -143,6 +159,7 @@ fn sessions(app: &App, width: u16) -> DataTable {
             SessionColumn::Flag => Column::left("", 1),
             SessionColumn::Name => Column::left("SESSION", name_width),
             SessionColumn::Project => Column::left("PROJECT", project_width),
+            SessionColumn::Source => Column::left("SOURCE", source_width),
             SessionColumn::State => Column::left("STATE", 7),
             SessionColumn::Load => Column::right(sort_mark(app, Sort::Load, "LOAD/MIN"), 9),
             SessionColumn::Gauge => Column::left("", 8),
@@ -216,6 +233,9 @@ fn session_cell(
             format::truncate(&session.project, usize::from(project_width)),
             theme::fg(DIM),
         ),
+        SessionColumn::Source => {
+            widgets::text_cell(format::truncate(&session.source, 16), theme::fg(FAINT))
+        }
         SessionColumn::State => widgets::text_cell(
             session.state.label(),
             theme::fg(theme::state(session.state)),
@@ -544,5 +564,95 @@ fn history(app: &App, width: u16) -> DataTable {
         rows,
         selected: app.selected(View::History),
         empty: Line::from(Span::styled("no history yet", theme::fg(DIM))),
+    }
+}
+
+/// The sources table: one row per place sessions come from.
+fn sources(app: &App, width: u16) -> DataTable {
+    let mut columns = vec![
+        Column::left("", 1),
+        Column::left("SOURCE", 0),
+        Column::left("KIND", 5),
+        Column::left("STATUS", 10),
+        Column::right("SESS", 5),
+        Column::right("LIVE", 5),
+        Column::right("LOAD/MIN", 9),
+        Column::right("$/HOUR", 8),
+    ];
+    let wide = width >= 90;
+    if wide {
+        columns.push(Column::right("$ TODAY", 8));
+        columns.push(Column::right("UPDATED", 8));
+    }
+    let fixed: u16 = columns.iter().map(|column| column.width).sum();
+    let name_width = widgets::flex(width, fixed, columns.len(), &[1])
+        .first()
+        .copied()
+        .unwrap_or(12)
+        .max(10);
+    if let Some(column) = columns.get_mut(1) {
+        column.width = name_width;
+    }
+    let budget = app.budget();
+    let rows = app
+        .data()
+        .sources
+        .iter()
+        .map(|source| {
+            let (glyph, color) = health_mark(source.health);
+            let mut cells = vec![
+                widgets::text_cell(glyph, theme::bold(color)),
+                widgets::text_cell(
+                    format::truncate(&source.name, usize::from(name_width)),
+                    theme::fg(TEXT),
+                ),
+                widgets::text_cell(source.kind.label(), theme::fg(DIM)),
+                widgets::text_cell(health_label(source.health), theme::fg(color)),
+                widgets::number_cell(source.sessions.to_string(), DIM),
+                widgets::number_cell(source.live.to_string(), theme::state(SessionState::Busy)),
+                widgets::number_cell(
+                    format::load(source.load_per_min),
+                    theme::burn(source.load_per_min, budget),
+                ),
+                widgets::number_cell(format::dollars(source.cost_per_hour), AMBER),
+            ];
+            if wide {
+                cells.push(widgets::number_cell(
+                    format::dollars(source.cost_today),
+                    AMBER,
+                ));
+                cells.push(widgets::number_cell(
+                    source
+                        .updated_secs
+                        .map_or_else(|| "live".to_owned(), format::age),
+                    DIM,
+                ));
+            }
+            cells
+        })
+        .collect();
+    DataTable {
+        columns,
+        rows,
+        selected: app.selected(View::Sources),
+        empty: Line::from(Span::styled("no sources", theme::fg(DIM))),
+    }
+}
+
+/// The marker and colour for a source's health.
+pub(super) fn health_mark(health: SourceHealth) -> (&'static str, ratatui::style::Color) {
+    match health {
+        SourceHealth::Ok => ("●", theme::state(SessionState::Busy)),
+        SourceHealth::Connecting => ("◐", AMBER),
+        SourceHealth::Error => ("▲", RED),
+    }
+}
+
+/// A source's health in a word.
+pub(super) fn health_label(health: SourceHealth) -> &'static str {
+    match health {
+        SourceHealth::Ok => "ok",
+        SourceHealth::Connecting => "connecting",
+        SourceHealth::Error => "error",
     }
 }

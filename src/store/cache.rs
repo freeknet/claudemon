@@ -175,11 +175,17 @@ impl CachedFile {
 
 /// Where the cache lives when no path is given: the platform cache directory.
 pub(super) fn default_path() -> Option<PathBuf> {
+    named_path("history")
+}
+
+/// A cache file named `<stem>.json` beside the default one, for sources
+/// other than the local directory.
+pub(super) fn named_path(stem: &str) -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("claudemon").join("history.json"))
+    Some(base.join("claudemon").join(format!("{stem}.json")))
 }
 
 /// Every usable entry in the cache at `path`, keyed by transcript path.

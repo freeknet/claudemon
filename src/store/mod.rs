@@ -73,6 +73,22 @@ pub(crate) fn default_cache_path() -> Option<PathBuf> {
     cache::default_path()
 }
 
+/// Where the parse cache for a non-local source (`wsl:Debian`, say) goes:
+/// beside the default one, named after the source.
+pub(crate) fn cache_path_for(source: &str) -> Option<PathBuf> {
+    let slug: String = source
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    cache::named_path(&format!("history-{slug}"))
+}
+
 /// The local calendar periods, fixed at one instant.
 #[derive(Clone, Copy, Debug)]
 struct Calendar {
@@ -456,7 +472,7 @@ fn snapshot(
         .or_else(|| live.and_then(|l| l.cwd.clone()));
     let project = cwd
         .as_deref()
-        .and_then(last_component)
+        .and_then(project_name)
         .map(str::to_owned)
         .unwrap_or_else(|| data.project_slug.clone());
     let state = SessionState::from_status(live.and_then(|l| l.status.as_deref()), live.is_some());
@@ -470,6 +486,7 @@ fn snapshot(
     let model = data.model.clone();
 
     Snapshot {
+        source: String::new(),
         id: data.id.clone(),
         name: live.and_then(|l| l.name.clone()),
         project,
@@ -533,6 +550,23 @@ fn is_subagent(path: &Path) -> bool {
         .is_some_and(|name| name == "subagents")
 }
 
+/// The project a working directory belongs to: its last component, except
+/// inside a Claude Code worktree (`<repo>/.claude/worktrees/<name>`), where
+/// it is the repository the worktree was made from.
+fn project_name(cwd: &str) -> Option<&str> {
+    let parts: Vec<&str> = cwd
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let worktree = parts
+        .windows(2)
+        .rposition(|pair| pair[0] == ".claude" && pair[1] == "worktrees");
+    match worktree {
+        Some(at) if at > 0 => parts.get(at - 1).copied(),
+        Some(_) | None => last_component(cwd),
+    }
+}
+
 /// The last non-empty component of a path, splitting on both `/` and `\`:
 /// a transcript written on Windows names its cwd with backslashes, which
 /// `Path` on other platforms does not treat as separators.
@@ -557,12 +591,32 @@ fn is_session_id(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Store, is_session_id, last_component};
+    use super::{Store, is_session_id, last_component, project_name};
     use std::fs;
     use std::io::Write as _;
     use std::time::Duration;
 
     const ID: &str = "43f6f42e-20c0-4582-9429-ffe434c0067e";
+
+    #[test]
+    fn worktrees_are_named_after_their_repository() -> anyhow::Result<()> {
+        assert_eq!(
+            project_name(r"C:\dev\aivideoeditor\.claude\worktrees\agent-a4e301ff"),
+            Some("aivideoeditor"),
+            "a Windows worktree"
+        );
+        assert_eq!(
+            project_name("/home/me/strobe/.claude/worktrees/release-v0.5.0/"),
+            Some("strobe"),
+            "a Unix worktree"
+        );
+        assert_eq!(
+            project_name(r"C:\dev\demo"),
+            Some("demo"),
+            "an ordinary directory"
+        );
+        Ok(())
+    }
 
     #[test]
     fn project_names_split_on_either_separator() -> anyhow::Result<()> {

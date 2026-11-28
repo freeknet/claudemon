@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::snapshot::{DailyTotal, ModelTotal, SessionState, Snapshot, Totals};
+use crate::snapshot::{DailyTotal, ModelTotal, SessionState, Snapshot, SourceStatus, Totals};
 
 /// How long a status message stays up.
 const MESSAGE_TTL: Duration = Duration::from_secs(4);
@@ -47,11 +47,19 @@ pub(crate) enum View {
     Models,
     /// Usage per day, with calendar totals.
     History,
+    /// Where sessions come from: this machine, WSL, SSH hosts.
+    Sources,
 }
 
 impl View {
     /// Every view, in tab order.
-    pub(crate) const ALL: [Self; 4] = [Self::Sessions, Self::Projects, Self::Models, Self::History];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Sessions,
+        Self::Projects,
+        Self::Models,
+        Self::History,
+        Self::Sources,
+    ];
 
     /// The tab label.
     pub(crate) fn label(self) -> &'static str {
@@ -60,6 +68,7 @@ impl View {
             Self::Projects => "Projects",
             Self::Models => "Models",
             Self::History => "History",
+            Self::Sources => "Sources",
         }
     }
 
@@ -70,6 +79,7 @@ impl View {
             Self::Projects => 1,
             Self::Models => 2,
             Self::History => 3,
+            Self::Sources => 4,
         }
     }
 
@@ -269,11 +279,12 @@ pub(crate) const BINDINGS: &[Binding] = &[
     plain(
         KeyCode::Char('1'),
         Action::Show(View::Sessions),
-        help("1-4", "jump to view"),
+        help("1-5", "jump to view"),
     ),
     plain(KeyCode::Char('2'), Action::Show(View::Projects), None),
     plain(KeyCode::Char('3'), Action::Show(View::Models), None),
     plain(KeyCode::Char('4'), Action::Show(View::History), None),
+    plain(KeyCode::Char('5'), Action::Show(View::Sources), None),
     plain(KeyCode::Up, Action::Up, shown("↑↓", "move")),
     plain(KeyCode::Down, Action::Down, None),
     plain(KeyCode::Char('k'), Action::Up, help("j/k", "move")),
@@ -396,6 +407,8 @@ pub(crate) struct Data {
     pub(crate) daily: Vec<DailyTotal>,
     /// Per-model totals.
     pub(crate) models: Vec<ModelTotal>,
+    /// One status line per source.
+    pub(crate) sources: Vec<SourceStatus>,
 }
 
 /// Whether keys go to the bindings or into the filter text.
@@ -698,6 +711,7 @@ impl App {
             View::Projects => self.project_rows().len(),
             View::Models => self.model_rows().len(),
             View::History => self.data.daily.len(),
+            View::Sources => self.data.sources.len(),
         }
     }
 
@@ -708,6 +722,7 @@ impl App {
             View::Projects => self.project_rows().get(index).map(|p| p.name.clone()),
             View::Models => self.model_rows().get(index).map(|m| m.model.clone()),
             View::History => self.day_rows().get(index).map(|d| d.date.to_string()),
+            View::Sources => self.data.sources.get(index).map(|s| s.name.clone()),
         }
     }
 
@@ -721,6 +736,7 @@ impl App {
                 .day_rows()
                 .iter()
                 .position(|d| d.date.to_string() == key),
+            View::Sources => self.data.sources.iter().position(|s| s.name == key),
         }
     }
 
@@ -910,6 +926,7 @@ fn session_matches(session: &Snapshot, needle: &str) -> bool {
         session.model.clone(),
         Some(session.id.clone()),
         Some(session.state.label().to_owned()),
+        Some(session.source.clone()),
     ];
     fields
         .into_iter()
@@ -937,6 +954,7 @@ pub(crate) mod tests {
     /// A session with the given identity and load, for tests here and in `ui`.
     pub(crate) fn session(id: &str, name: &str, load: f64) -> Snapshot {
         Snapshot {
+            source: "local".to_owned(),
             id: format!("{id:0<8}-20c0-4582-9429-ffe434c0067e"),
             name: Some(name.to_owned()),
             project: format!("{name}-project").to_lowercase(),
@@ -1119,7 +1137,7 @@ pub(crate) mod tests {
         assert_eq!(app.view(), View::Projects, "tab moves to projects");
         app.update(Action::PreviousView);
         app.update(Action::PreviousView);
-        assert_eq!(app.view(), View::History, "shift-tab wraps backwards");
+        assert_eq!(app.view(), View::Sources, "shift-tab wraps backwards");
         let projects = app.project_rows();
         assert_eq!(projects.len(), 3, "one project per session here");
         assert_eq!(

@@ -47,6 +47,21 @@ pub(crate) const TEMPLATE: &str = r#"# claudemon configuration. Every setting is
 
 # Height of the detail pane, in rows.
 # detail_rows = 12
+
+# More places to read sessions from, one [[source]] table each.
+#
+# Running WSL distributions, read through \wsl.localhost (Windows only).
+# "auto" reads every running distribution; a name reads just that one.
+# [[source]]
+# wsl = "auto"
+#
+# A remote machine over ssh. It needs claudemon installed; it runs
+# `claudemon --stream` there. `ssh` is anything ssh accepts: an alias from
+# ~/.ssh/config, host, or user@host. Keys or an agent must already work:
+# claudemon never answers a password prompt.
+# [[source]]
+# ssh = "devbox"
+# command = "~/.cargo/bin/claudemon"   # if claudemon is not on its PATH
 "#;
 
 /// Settings read from the file. `None` means "not set here".
@@ -67,6 +82,21 @@ pub(crate) struct Config {
     pub(crate) bell: Option<bool>,
     /// Detail pane height.
     pub(crate) detail_rows: Option<u16>,
+    /// Extra sources, from `[[source]]` tables.
+    #[serde(default, rename = "source")]
+    pub(crate) sources: Vec<SourceConfig>,
+}
+
+/// One `[[source]]` table: exactly one of `wsl` or `ssh`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceConfig {
+    /// `"auto"` for every running distribution, or one distribution's name.
+    pub(crate) wsl: Option<String>,
+    /// An ssh destination.
+    pub(crate) ssh: Option<String>,
+    /// The claudemon command on an ssh host.
+    pub(crate) command: Option<String>,
 }
 
 impl Config {
@@ -154,6 +184,29 @@ mod tests {
         assert_eq!(config.budget, Some(50_000.0), "budget");
         assert_eq!(config.bell, Some(true), "bell");
         assert!(parse("budgte = 1").is_err(), "an unknown key is an error");
+        let sources = parse(
+            "[[source]]
+wsl = \"auto\"
+[[source]]
+ssh = \"devbox\"
+command = \"cm\"
+",
+        )?;
+        assert_eq!(sources.sources.len(), 2, "two sources");
+        assert_eq!(
+            sources.sources.get(1).and_then(|s| s.ssh.as_deref()),
+            Some("devbox"),
+            "ssh"
+        );
+        assert!(
+            parse(
+                "[[source]]
+sssh = \"x\"
+"
+            )
+            .is_err(),
+            "a typo in a source is an error"
+        );
         assert!(
             parse("window = \"soon\"")?.window().is_err(),
             "a bad window is an error"
