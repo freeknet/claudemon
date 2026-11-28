@@ -10,6 +10,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-27
+
 ### Added
 
 - Models and History views alongside Sessions and Projects, with tabs you can
@@ -30,6 +32,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Optional config file (`--init-config`, `--config`), and `--days`.
 - `--json` now includes per-model and per-day totals with estimated cost.
 
+### Fixed
+
+- Subagent usage is counted. Claude Code writes each subagent's transcript
+  separately, and those tokens (about 40% of the total in practice) were
+  missing from every rate, period and dollar figure.
+- Projects are named after the working directory's last component on every
+  platform, including Windows paths read on Linux.
+
 ### Changed
 
 - The project now follows the create-rust-app house style: edition 2024, a
@@ -40,3 +50,6 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The selection follows its session across refreshes instead of its row
   number.
 - The parse cache format is version 3; older caches are reindexed once.
+
+[Unreleased]: https://github.com/freeknet/claudemon/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/freeknet/claudemon/releases/tag/v0.2.0
