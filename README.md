@@ -16,8 +16,10 @@ context window is, and what each session is doing. It is for anyone running
 several Claude Code sessions at once who wants to know which one to throttle
 back before a rate limit or a bill says so.
 
-It reads only local files (`~/.claude/projects/**.jsonl` and the
-`~/.claude/sessions/*.json` sidecars); nothing leaves your machine.
+By default it reads only local files (`~/.claude/projects/**.jsonl`, each
+session's subagent transcripts, and the `~/.claude/sessions/*.json`
+sidecars); nothing leaves your machine. It can also read
+[WSL distributions and other machines over SSH](#more-machines-wsl-and-ssh).
 
 ## Quick start
 
@@ -33,7 +35,7 @@ history) and caches the result; later runs read only what was appended.
 
 ## What it shows
 
-Four views, switched with <kbd>Tab</kbd> or <kbd>1</kbd>–<kbd>4</kbd>:
+Five views, switched with <kbd>Tab</kbd> or <kbd>1</kbd>–<kbd>5</kbd>:
 
 | View | Rows | Detail pane |
 |---|---|---|
@@ -41,6 +43,7 @@ Four views, switched with <kbd>Tab</kbd> or <kbd>1</kbd>–<kbd>4</kbd>:
 | **Projects** | sessions grouped by working directory | the project's sessions, busiest first |
 | **Models** | usage per model across all sessions, with each model's share of this month's spend | list prices, context window, usage per period |
 | **History** | one row per day with a bar chart | the selected day, calendar totals, a 30-day chart |
+| **Sources** | this machine, each WSL distribution and SSH host, with its state | where it reads from, its last error, its figures |
 
 Above the table, KPI tiles show live sessions, total load, spend per hour,
 today, this month, and how many sessions are over budget.
@@ -49,7 +52,7 @@ today, this month, and how many sessions are over budget.
 
 | Key | Does |
 |---|---|
-| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>, <kbd>1</kbd>–<kbd>4</kbd> | switch view |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>, <kbd>1</kbd>–<kbd>5</kbd> | switch view |
 | <kbd>↑</kbd><kbd>↓</kbd> / <kbd>j</kbd><kbd>k</kbd>, <kbd>PgUp</kbd><kbd>PgDn</kbd>, <kbd>g</kbd>/<kbd>G</kbd> | move |
 | <kbd>/</kbd> | filter by name, project, model, id or state |
 | <kbd>s</kbd> / <kbd>S</kbd> | cycle sort key / reverse it |
@@ -64,6 +67,47 @@ today, this month, and how many sessions are over budget.
 | <kbd>q</kbd>, <kbd>Esc</kbd> | quit (<kbd>Esc</kbd> first closes help or clears the filter) |
 
 The mouse works too: click a tab or a row, scroll with the wheel.
+
+## More machines: WSL and SSH
+
+Sessions running elsewhere can be shown alongside this machine's, each
+tagged with where it runs (a SOURCE column appears once there is more than
+one source), and summed into every total.
+
+**WSL.** `claudemon --wsl`, or `[[source]] wsl = "auto"` in the config,
+reads the Claude Code directory of every *running* WSL distribution through
+`\\wsl.localhost`, with nothing installed inside WSL. Stopped distributions
+are left alone rather than booted. `wsl = "Debian"` reads just that one.
+
+**SSH.** `claudemon --ssh devbox`, or a `[[source]] ssh = "devbox"` table,
+runs `claudemon --stream` on that host over your normal `ssh` (so
+`~/.ssh/config` aliases, keys and the agent apply) and merges what it
+reports. The host does its own reading and caching; only a small JSON frame
+per refresh crosses the network.
+
+- Install claudemon on the host: Linux builds for x86_64 and aarch64 are on
+  the [releases page](https://github.com/freeknet/claudemon/releases), or
+  `cargo install --git https://github.com/freeknet/claudemon`.
+- Key or agent authentication must already work: claudemon runs ssh with
+  `BatchMode=yes` and never answers a password prompt.
+- If claudemon is not on the host's `PATH`, set `command` in the source.
+- A dropped connection retries on its own (2 s, doubling to a minute). The
+  Sources view shows each host's state and its last error in plain words.
+- `CLAUDEMON_SSH` names a different ssh client to run.
+
+Remote Control sessions are covered by adding the machine that runs them.
+Claude Code cloud sessions (claude.ai/code) are not: their transcripts never
+reach a machine you control, and no documented interface reports their
+usage per session.
+
+```toml
+[[source]]
+wsl = "auto"
+
+[[source]]
+ssh = "devbox"                       # any ssh destination
+command = "~/.cargo/bin/claudemon"   # optional
+```
 
 ## What the numbers mean
 
@@ -101,6 +145,8 @@ claudemon --init-config
 | `--bell` | `bell` | off |
 | | `detail_rows` | `12` |
 | `--days <N>` | | `30` |
+| `--wsl` | `[[source]] wsl = "auto"` | off |
+| `--ssh <HOST>` (repeatable) | `[[source]] ssh = "HOST"` | none |
 | `--no-cache` | | reindex every run |
 | `--config <FILE>` | | the path above |
 

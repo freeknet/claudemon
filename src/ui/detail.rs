@@ -14,7 +14,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Sparkline};
+use ratatui::widgets::{Block, Borders, Paragraph, Sparkline, Wrap};
 
 use super::theme::{self, ACCENT, AMBER, DIM, FAINT, TEXT};
 use super::widgets;
@@ -38,6 +38,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
         View::Projects => projects(frame, inner, app),
         View::Models => models(frame, inner, app),
         View::History => history(frame, inner, app),
+        View::Sources => sources(frame, inner, app),
     }
 }
 
@@ -130,6 +131,12 @@ fn session_lines(session: &Snapshot, app: &App, width: u16) -> Vec<Line<'static>
         ),
         Span::styled(format!("{}  ", session.short_id()), theme::fg(FAINT)),
     ];
+    if app.data().sources.len() > 1 {
+        heading.push(Span::styled(
+            format!("{}  ", session.source),
+            theme::fg(DIM),
+        ));
+    }
     if let Some(model) = &session.model {
         heading.push(Span::styled(
             format!("{}  ", pricing::short_name(model)),
@@ -476,6 +483,85 @@ fn history(frame: &mut Frame<'_>, area: Rect, app: &App) {
         let caption = format!("load · {} days", data.len());
         chart(frame, chart_area, &data, &caption, ACCENT);
     }
+}
+
+/// The selected source: where it reads from, its state, and its figures.
+fn sources(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let Some(source) = app.data().sources.get(app.selected(View::Sources)) else {
+        frame.render_widget(
+            Paragraph::new(Span::styled(" no sources", theme::fg(DIM))),
+            area,
+        );
+        return;
+    };
+    let (glyph, color) = super::tables::health_mark(source.health);
+    let room = usize::from(area.width).saturating_sub(RAIL + 2);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(format!(" {glyph} "), theme::bold(color)),
+            Span::styled(format!("{} ", source.name), theme::bold(ACCENT)),
+            Span::styled(
+                format!(
+                    "{}  {}",
+                    source.kind.label(),
+                    super::tables::health_label(source.health)
+                ),
+                theme::fg(color),
+            ),
+        ]),
+        rail(
+            "NOW",
+            facts(&[
+                ("sessions", source.sessions.to_string(), DIM),
+                ("live", source.live.to_string(), TEXT),
+                (
+                    "load/min",
+                    format::load(source.load_per_min),
+                    theme::burn(source.load_per_min, app.budget()),
+                ),
+                (
+                    "≈",
+                    format!("{}/h", format::dollars(source.cost_per_hour)),
+                    AMBER,
+                ),
+                ("today $", format::dollars(source.cost_today), AMBER),
+            ]),
+        ),
+        rail(
+            "READS",
+            [Span::styled(
+                format::tail(&source.location, room),
+                theme::fg(DIM),
+            )],
+        ),
+    ];
+    if let Some(message) = &source.message {
+        lines.push(rail(
+            "STATUS",
+            [Span::styled(message.clone(), theme::fg(color))],
+        ));
+    }
+    if let Some(secs) = source.updated_secs {
+        lines.push(rail(
+            "UPDATED",
+            [Span::styled(
+                format!("{} ago", format::age(secs)),
+                theme::fg(DIM),
+            )],
+        ));
+    }
+    if app.data().sources.len() == 1 {
+        lines.push(Line::from(""));
+        lines.push(rail(
+            "ADD",
+            [Span::styled(
+                "WSL: --wsl or [[source]] wsl = \"auto\"   ·   SSH hosts: --ssh HOST or \
+                 [[source]] ssh = \"HOST\" (claudemon --init-config writes examples)",
+                theme::fg(FAINT),
+            )],
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 #[cfg(test)]

@@ -21,7 +21,9 @@ use serde::Serialize;
 use crate::app::Data;
 use crate::format;
 use crate::pricing;
-use crate::snapshot::{DailyTotal, ModelTotal, SessionState, Snapshot, Totals};
+use crate::snapshot::{
+    DailyTotal, ModelTotal, SessionState, Snapshot, SourceHealth, SourceStatus, Totals,
+};
 
 /// What a report is about, beyond the data.
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +56,7 @@ struct JsonReport<'a> {
     daily: &'a [DailyTotal],
     models: &'a [ModelTotal],
     sessions: &'a [Snapshot],
+    sources: &'a [SourceStatus],
 }
 
 /// The JSON report.
@@ -76,6 +79,7 @@ pub(crate) fn json(data: &Data, context: Context) -> anyhow::Result<String> {
         daily: &data.daily,
         models: &data.models,
         sessions: &data.sessions,
+        sources: &data.sources,
     };
     Ok(serde_json::to_string_pretty(&report)?)
 }
@@ -110,6 +114,7 @@ pub(crate) fn plain(data: &Data, context: Context) -> String {
         "", "SESSION", "PROJECT", "STATE", "LOAD/MIN", "$/HOUR", "5H LOAD", "TODAY", "CTX", "LAST"
     );
     let sessions = &data.sessions;
+    let several = data.sources.len() > 1;
     if sessions.is_empty() {
         let _ = writeln!(
             out,
@@ -131,7 +136,7 @@ pub(crate) fn plain(data: &Data, context: Context) -> String {
         let line = format!(
             "{flag:<2}{label:<28} {project:<18} {state:<7} {load:>9} {spend:>8} {h5:>9} {today:>9} {ctx:>7} {last:>7}",
             label = format::truncate(&session.label(), 27),
-            project = format::truncate(&session.project, 18),
+            project = format::truncate(&project_label(session, several), 18),
             state = session.state.label(),
             load = format::load(session.load_per_min),
             spend = format::dollars(session.cost_per_hour),
@@ -182,7 +187,33 @@ pub(crate) fn plain(data: &Data, context: Context) -> String {
                 .join(" · ")
         )
     );
+    if several {
+        let line = data
+            .sources
+            .iter()
+            .map(|source| match (&source.health, &source.message) {
+                (SourceHealth::Ok, _) => format!("{} ok ({})", source.name, source.sessions),
+                (SourceHealth::Connecting, _) => format!("{} connecting", source.name),
+                (SourceHealth::Error, message) => format!(
+                    "{} error: {}",
+                    source.name,
+                    message.as_deref().unwrap_or("unknown")
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let _ = writeln!(out, "{}", paint("2", &format!("sources: {line}")));
+    }
     out
+}
+
+/// The project column: prefixed with the source when there are several.
+fn project_label(session: &Snapshot, several: bool) -> String {
+    if several && session.source != "local" {
+        format!("{}/{}", session.source, session.project)
+    } else {
+        session.project.clone()
+    }
 }
 
 #[cfg(test)]

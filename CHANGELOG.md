@@ -10,6 +10,21 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Sessions from other machines: running WSL distributions (`--wsl`, or
+  `[[source]] wsl = "auto"`) and SSH hosts (`--ssh HOST`, or
+  `[[source]] ssh = "HOST"`), merged into every view and total and tagged
+  with where they run.
+- A Sources view (`5`) with each source's state, figures and last error.
+- `claudemon --stream`: one JSON frame per refresh, which SSH sources read.
+- Linux release builds for x86_64 and aarch64, for SSH hosts.
+
+### Fixed
+
+- Sessions working in a Claude Code worktree are named after the repository,
+  not the worktree directory.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added

@@ -13,12 +13,12 @@
 //! disturb the incremental reader.
 
 use jiff::civil::Date;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pricing;
 
 /// Token counts by kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Tokens {
     /// Uncached input.
@@ -58,7 +58,7 @@ impl Tokens {
 }
 
 /// What Claude Code says a live session is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SessionState {
     /// A request is in flight or a tool is running.
@@ -105,9 +105,12 @@ impl SessionState {
 }
 
 /// One session as of the moment the snapshot was taken.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
+    /// Where the session runs: `local`, `wsl:<distro>`, or `ssh:<host>`.
+    #[serde(default)]
+    pub(crate) source: String,
     /// The session UUID (the transcript's file stem).
     pub(crate) id: String,
     /// The user-given or generated name, from the live sidecar.
@@ -169,7 +172,7 @@ pub(crate) struct Snapshot {
     /// The latest thing the user typed, on one line.
     pub(crate) last_prompt: Option<String>,
     /// Load per 30-second bin over the last 20 minutes, oldest first.
-    #[serde(skip)]
+    #[serde(default)]
     pub(crate) trend: Vec<u64>,
 }
 
@@ -199,7 +202,7 @@ impl Snapshot {
 }
 
 /// Usage summed over a span of days.
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PeriodTotals {
     /// Token counts by kind.
@@ -213,6 +216,14 @@ pub(crate) struct PeriodTotals {
 }
 
 impl PeriodTotals {
+    /// Adds another period's figures into this one.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.tokens.add(other.tokens);
+        self.load += other.load;
+        self.requests += other.requests;
+        self.cost += other.cost;
+    }
+
     /// Adds one day-and-model bucket.
     pub(crate) fn add(&mut self, tokens: Tokens, requests: u64, cost: f64) {
         self.tokens.add(tokens);
@@ -223,7 +234,7 @@ impl PeriodTotals {
 }
 
 /// Usage over the standard calendar periods.
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Totals {
     /// Today, local time.
@@ -239,6 +250,15 @@ pub(crate) struct Totals {
 }
 
 impl Totals {
+    /// Adds another set of totals into this one, period by period.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.today.merge(other.today);
+        self.yesterday.merge(other.yesterday);
+        self.week.merge(other.week);
+        self.month.merge(other.month);
+        self.all_time.merge(other.all_time);
+    }
+
     /// The periods with their display names, in display order.
     pub(crate) fn named(&self) -> [(&'static str, PeriodTotals); 5] {
         [
@@ -252,7 +272,7 @@ impl Totals {
 }
 
 /// One local calendar day.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DailyTotal {
     /// The day.
@@ -263,7 +283,7 @@ pub(crate) struct DailyTotal {
 }
 
 /// One model across every session.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModelTotal {
     /// The model id as Claude Code logged it.
@@ -272,6 +292,69 @@ pub(crate) struct ModelTotal {
     pub(crate) sessions: usize,
     /// Usage over the standard periods.
     pub(crate) totals: Totals,
+}
+
+/// How a source is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SourceKind {
+    /// This machine's Claude Code directory.
+    Local,
+    /// A running WSL distribution's, read through `\wsl.localhost`.
+    Wsl,
+    /// A remote machine's, streamed from `claudemon --stream` over SSH.
+    Ssh,
+}
+
+impl SourceKind {
+    /// The lowercase name shown in tables.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Wsl => "wsl",
+            Self::Ssh => "ssh",
+        }
+    }
+}
+
+/// Whether a source's figures are current.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SourceHealth {
+    /// Read or received on the last refresh.
+    Ok,
+    /// Waiting for the first data (an SSH connection being made).
+    Connecting,
+    /// The last attempt failed; see the message.
+    Error,
+}
+
+/// One source of sessions, for the Sources view and the JSON report.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceStatus {
+    /// `local`, `wsl:<distro>`, or `ssh:<host>`.
+    pub(crate) name: String,
+    /// How it is reached.
+    pub(crate) kind: SourceKind,
+    /// Whether its figures are current.
+    pub(crate) health: SourceHealth,
+    /// The directory read, or the command run.
+    pub(crate) location: String,
+    /// What went wrong, or what is happening, when not plainly ok.
+    pub(crate) message: Option<String>,
+    /// Sessions it reports.
+    pub(crate) sessions: usize,
+    /// Of those, live.
+    pub(crate) live: usize,
+    /// Summed load per minute.
+    pub(crate) load_per_min: f64,
+    /// Summed spend per hour.
+    pub(crate) cost_per_hour: f64,
+    /// Spend today.
+    pub(crate) cost_today: f64,
+    /// Seconds since its data last changed hands, for remote sources.
+    pub(crate) updated_secs: Option<i64>,
 }
 
 #[cfg(test)]

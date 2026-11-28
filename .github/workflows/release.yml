@@ -97,9 +97,19 @@ jobs:
       matrix:
         include:
           # The matrix stays a matrix so adding a target later is an entry
-          # rather than a rewrite.
+          # rather than a rewrite. Linux builds run on native runners for
+          # each architecture: no cross toolchain to keep in step. They are
+          # what an SSH source's host installs. One job writes the SBOM; the
+          # dependency set does not differ between these targets.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            sbom: true
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            sbom: false
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            sbom: false
     steps:
       # Pinned to full SHAs, as in ci.yml: a mutable action tag inside a
       # workflow that holds a release-writing token is exactly the blast
@@ -131,16 +141,21 @@ jobs:
           staging="dist/${name}"
           mkdir -p "$staging"
 
-          cp "target/${TARGET}/release/claudemon.exe" "$staging/"
           cp README.md LICENSE* "$staging/"
-
           cd dist
-          7z a -tzip "${name}.zip" "$name" >/dev/null
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp "../target/${TARGET}/release/claudemon.exe" "$name/"
+            7z a -tzip "${name}.zip" "$name" >/dev/null
+          else
+            cp "../target/${TARGET}/release/claudemon" "$name/"
+            tar -czf "${name}.tar.gz" "$name"
+          fi
 
       # A CycloneDX SBOM naming every crate in the build, so a consumer can
       # audit what the binary contains without taking this workflow's word
       # for it.
       - name: Build the SBOM
+        if: matrix.sbom
         shell: bash
         env:
           TAG: ${{ needs.draft.outputs.tag }}
@@ -162,7 +177,8 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          for file in *.zip *.cdx.json; do
+          shopt -s nullglob
+          for file in *.zip *.tar.gz *.cdx.json; do
             if command -v sha256sum >/dev/null; then
               sha256sum "$file" > "$file.sha256"
             else
@@ -180,6 +196,7 @@ jobs:
           name: release-assets-${{ matrix.target }}
           path: |
             dist/*.zip
+            dist/*.tar.gz
             dist/*.cdx.json
             dist/*.sha256
 
@@ -215,6 +232,7 @@ jobs:
         with:
           subject-path: |
             dist/*.zip
+            dist/*.tar.gz
             dist/*.cdx.json
 
       # The SBOM again as a real SBOM attestation, so the CycloneDX document
@@ -222,7 +240,9 @@ jobs:
       - name: Attest SBOM
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
-          subject-path: dist/*.zip
+          subject-path: |
+            dist/*.zip
+            dist/*.tar.gz
           sbom-path: dist/claudemon-${{ needs.draft.outputs.tag }}-sbom.cdx.json
 
       - name: Upload and undraft

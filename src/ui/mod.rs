@@ -165,7 +165,27 @@ mod tests {
     use super::{Hit, draw, hit_test, layout};
     use crate::app::tests::{app_with, session};
     use crate::app::{Action, App, Data, View};
-    use crate::snapshot::{DailyTotal, ModelTotal, PeriodTotals, Tokens, Totals};
+    use crate::snapshot::{
+        DailyTotal, ModelTotal, PeriodTotals, SourceHealth, SourceKind, SourceStatus, Tokens,
+        Totals,
+    };
+
+    fn source(name: &str, kind: SourceKind, health: SourceHealth) -> SourceStatus {
+        SourceStatus {
+            name: name.to_owned(),
+            kind,
+            health,
+            location: format!("{name} location"),
+            message: (health == SourceHealth::Error)
+                .then(|| "ssh failed: Could not resolve hostname devbox".to_owned()),
+            sessions: 3,
+            live: 2,
+            load_per_min: 528_000.0,
+            cost_per_hour: 52.8,
+            cost_today: 42.5,
+            updated_secs: None,
+        }
+    }
     use ratatui::layout::Rect;
 
     fn period(load: f64, requests: u64, cost: f64) -> PeriodTotals {
@@ -222,6 +242,10 @@ mod tests {
                     totals: Totals::default(),
                 },
             ],
+            sources: vec![
+                source("local", SourceKind::Local, SourceHealth::Ok),
+                source("ssh:devbox", SourceKind::Ssh, SourceHealth::Error),
+            ],
         });
         app
     }
@@ -274,6 +298,7 @@ mod tests {
             (View::Projects, "PROJECT"),
             (View::Models, "opus 5.5"),
             (View::History, "Thu 11-26"),
+            (View::Sources, "ssh:devbox"),
         ];
         for (view, expected) in checks {
             app.update(Action::Show(view));
