@@ -209,7 +209,7 @@ jobs:
           merge-multiple: true
 
       # Signed build provenance for the archive and the SBOM, verifiable
-      # with `gh attestation verify <file> -R lnorton89/claudemon`.
+      # with `gh attestation verify <file> -R freeknet/claudemon`.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

@@ -4,7 +4,7 @@
 
 **Terminal monitor for which Claude Code sessions are burning tokens**
 
-[![CI](https://github.com/lnorton89/claudemon/actions/workflows/ci.yml/badge.svg)](https://github.com/lnorton89/claudemon/actions/workflows/ci.yml)
+[![CI](https://github.com/freeknet/claudemon/actions/workflows/ci.yml/badge.svg)](https://github.com/freeknet/claudemon/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/rust-1.98%2B-orange.svg)](Cargo.toml)
 

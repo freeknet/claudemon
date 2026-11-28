@@ -20,4 +20,4 @@ mergeable; a warning is a build failure in CI.
       `test:` / `build:` / `ci:` prefixes
 
 Full guidelines, including how to build and what CI enforces, are in
-[`CONTRIBUTING.md`](https://github.com/lnorton89/claudemon/blob/main/CONTRIBUTING.md).
+[`CONTRIBUTING.md`](https://github.com/freeknet/claudemon/blob/main/CONTRIBUTING.md).
