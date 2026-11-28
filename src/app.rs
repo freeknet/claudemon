@@ -447,6 +447,9 @@ pub(crate) struct App {
     ticks: u64,
     message: Option<(String, Instant)>,
     flagged: HashSet<String>,
+    /// False until the first data arrives; sessions already over budget
+    /// then are not announced as crossing it.
+    primed: bool,
     data: Data,
 }
 
@@ -473,6 +476,7 @@ impl App {
             ticks: 0,
             message: None,
             flagged: HashSet::new(),
+            primed: false,
             data: Data::default(),
         }
     }
@@ -581,14 +585,18 @@ impl App {
             .filter(|session| self.over_budget(session.load_per_min))
             .map(|session| session.id.clone())
             .collect();
-        let crossed: Vec<String> = self
-            .data
-            .sessions
-            .iter()
-            .filter(|session| over.contains(&session.id) && !self.flagged.contains(&session.id))
-            .map(Snapshot::label)
-            .collect();
+        let crossed: Vec<String> = if !self.primed {
+            Vec::new()
+        } else {
+            self.data
+                .sessions
+                .iter()
+                .filter(|session| over.contains(&session.id) && !self.flagged.contains(&session.id))
+                .map(Snapshot::label)
+                .collect()
+        };
         self.flagged = over;
+        self.primed = true;
         for view in View::ALL {
             self.reselect(view);
         }
@@ -832,6 +840,7 @@ impl App {
 
     /// Handles a key while typing a filter.
     pub(crate) fn filter_key(&mut self, key: KeyEvent) {
+        let before = self.filter.clone();
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('c') {
                 self.running = false;
@@ -848,8 +857,11 @@ impl App {
             self.filter.clear();
             self.mode = Mode::Normal;
         }
-        let view = self.view;
-        self.select(view, 0);
+        // Only a changed filter moves the cursor; leaving filter mode keeps it.
+        if self.filter != before {
+            let view = self.view;
+            self.select(view, 0);
+        }
     }
 
     /// Sets the budget within sane bounds and says so.
@@ -1030,6 +1042,26 @@ pub(crate) mod tests {
             "the cursor moved with Alpha"
         );
         assert_eq!(crossed, ["Alpha"], "Alpha newly crossed; Bravo already had");
+        Ok(())
+    }
+
+    #[test]
+    fn sessions_already_over_budget_at_startup_are_not_announced() -> anyhow::Result<()> {
+        let mut app = App::new(Settings {
+            window: Duration::from_secs(300),
+            budget: 200_000.0,
+            all: false,
+            bell: true,
+            detail_rows: 12,
+        });
+        let first = app.set_data(Data {
+            sessions: vec![session("bbbb", "Bravo", 300_000.0)],
+            ..Data::default()
+        });
+        assert!(
+            first.is_empty(),
+            "the first data is a baseline, not a crossing"
+        );
         Ok(())
     }
 

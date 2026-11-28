@@ -111,12 +111,21 @@ pub(crate) enum Hit {
 
 /// What is drawn at column `x`, row `y` of a frame of size `area`.
 pub(crate) fn hit_test(area: Rect, app: &App, x: u16, y: u16) -> Option<Hit> {
+    if app.help() {
+        // The overlay covers the frame; nothing under it is clickable.
+        return None;
+    }
     let regions = layout(area, app);
     if y == regions.title.y {
         return chrome::tab_at(regions.title, x).map(Hit::Tab);
     }
     let rows = regions.table_rows();
-    if rows.height == 0 || y < rows.y || y >= rows.y + rows.height || x < rows.x {
+    if rows.height == 0
+        || y < rows.y
+        || y >= rows.y + rows.height
+        || x < rows.x
+        || x >= rows.x + rows.width
+    {
         return None;
     }
     let view = app.view();
@@ -325,6 +334,18 @@ mod tests {
             hit_test(area, &app, 10, first_row + 3),
             None,
             "below the rows"
+        );
+        assert_eq!(
+            hit_test(area, &app, 159, first_row),
+            None,
+            "the panel border"
+        );
+        let mut with_help = app.clone();
+        with_help.update(Action::ToggleHelp);
+        assert_eq!(
+            hit_test(area, &with_help, 10, first_row),
+            None,
+            "nothing under the help overlay is clickable"
         );
         let text = render(&app, 160, 40)?;
         let title: String = text.lines().next().unwrap_or_default().to_owned();
