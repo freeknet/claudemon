@@ -424,9 +424,8 @@ fn snapshot(
         .or_else(|| live.and_then(|l| l.cwd.clone()));
     let project = cwd
         .as_deref()
-        .and_then(|cwd| Path::new(cwd).file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
+        .and_then(last_component)
+        .map(str::to_owned)
         .unwrap_or_else(|| data.project_slug.clone());
     let state = SessionState::from_status(live.and_then(|l| l.status.as_deref()), live.is_some());
     let mut top_tools: Vec<(String, u64)> = data
@@ -495,6 +494,13 @@ fn trend(samples: &[Sample], now: i64) -> Vec<u64> {
     bins
 }
 
+/// The last non-empty component of a path, splitting on both `/` and `\`:
+/// a transcript written on Windows names its cwd with backslashes, which
+/// `Path` on other platforms does not treat as separators.
+fn last_component(path: &str) -> Option<&str> {
+    path.rsplit(['/', '\\']).find(|part| !part.is_empty())
+}
+
 /// The date `days` before `date` (the same date if that underflows).
 fn days_before(date: Date, days: i64) -> Date {
     date.checked_sub(jiff::Span::new().days(days))
@@ -512,12 +518,24 @@ fn is_session_id(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Store, is_session_id};
+    use super::{Store, is_session_id, last_component};
     use std::fs;
     use std::io::Write as _;
     use std::time::Duration;
 
     const ID: &str = "43f6f42e-20c0-4582-9429-ffe434c0067e";
+
+    #[test]
+    fn project_names_split_on_either_separator() -> anyhow::Result<()> {
+        assert_eq!(last_component(r"C:\dev\demo"), Some("demo"), "windows path");
+        assert_eq!(
+            last_component("/home/me/demo/"),
+            Some("demo"),
+            "trailing slash"
+        );
+        assert_eq!(last_component(""), None, "empty");
+        Ok(())
+    }
 
     #[test]
     fn session_ids_are_recognised() -> anyhow::Result<()> {
