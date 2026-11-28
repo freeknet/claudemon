@@ -10,6 +10,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
 ### Added
 
 - Sessions from other machines: running WSL distributions (`--wsl`, or
@@ -66,5 +68,6 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   number.
 - The parse cache format is version 3; older caches are reindexed once.
 
-[Unreleased]: https://github.com/freeknet/claudemon/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/freeknet/claudemon/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/freeknet/claudemon/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/freeknet/claudemon/releases/tag/v0.2.0
