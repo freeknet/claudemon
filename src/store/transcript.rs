@@ -168,6 +168,32 @@ struct RawBlock {
     kind: Option<String>,
     id: Option<String>,
     name: Option<String>,
+    text: Option<String>,
+}
+
+impl SessionData {
+    /// Folds a subagent's transcript into its parent session. The parent
+    /// keeps its own context, model, working directory and prompt.
+    pub(super) fn absorb(&mut self, agent: &Self) {
+        self.requests += agent.requests;
+        self.sidechain_requests += agent.sidechain_requests;
+        self.totals.add(agent.totals);
+        self.cost_total += agent.cost_total;
+        self.last_ms = self.last_ms.max(agent.last_ms);
+        if agent.started_ms > 0 && (self.started_ms == 0 || agent.started_ms < self.started_ms) {
+            self.started_ms = agent.started_ms;
+        }
+        self.samples.extend_from_slice(&agent.samples);
+        for (key, bucket) in &agent.usage {
+            let into = self.usage.entry(key.clone()).or_default();
+            into.tokens.add(bucket.tokens);
+            into.requests += bucket.requests;
+            into.cost += bucket.cost;
+        }
+        for (tool, count) in &agent.tools {
+            *self.tools.entry(tool.clone()).or_default() += count;
+        }
+    }
 }
 
 impl Tracked {
@@ -200,7 +226,11 @@ impl Tracked {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let has_usage = contains(line, b"\"usage\":");
-        let has_prompt = contains(line, b"\"role\":\"user\",\"content\":\"");
+        // A typed prompt is a string, or (with an attachment) a block array
+        // whose first block is text; tool results also have role "user" but
+        // start with a tool_result block, and are by far the bulkiest lines.
+        let has_prompt = contains(line, b"\"role\":\"user\",\"content\":\"")
+            || contains(line, b"\"role\":\"user\",\"content\":[{\"type\":\"text\"");
         let has_tool = contains(line, b"\"type\":\"tool_use\"");
         if !(has_usage || has_prompt || has_tool) {
             return;
@@ -224,14 +254,24 @@ impl Tracked {
         let Some(content) = content.message.and_then(|message| message.content) else {
             return;
         };
+        let typed = entry.kind.as_deref() == Some("user") && entry.is_meta != Some(true);
         match content {
             RawContent::Text(text) => {
-                let typed = entry.kind.as_deref() == Some("user") && entry.is_meta != Some(true);
                 if typed && let Some(prompt) = typed_prompt(&text) {
                     self.data.last_prompt = Some(prompt);
                 }
             }
             RawContent::Blocks(blocks) => {
+                let first_text = blocks
+                    .first()
+                    .filter(|block| block.kind.as_deref() == Some("text"))
+                    .and_then(|block| block.text.as_deref());
+                if typed
+                    && let Some(text) = first_text
+                    && let Some(prompt) = typed_prompt(text)
+                {
+                    self.data.last_prompt = Some(prompt);
+                }
                 for block in blocks {
                     if block.kind.as_deref() != Some("tool_use") {
                         continue;
@@ -445,6 +485,13 @@ mod tests {
             tracked.data.last_prompt.as_deref(),
             Some("Fix the flaky test"),
             "injected text does not replace the typed prompt"
+        );
+        let with_image = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Fix this layout"},{"type":"image","source":{}}]}}"#;
+        tracked.parse_line(with_image.as_bytes());
+        assert_eq!(
+            tracked.data.last_prompt.as_deref(),
+            Some("Fix this layout"),
+            "a prompt with an attachment is picked up"
         );
         assert_eq!(
             tracked.data.tools.get("Bash"),
