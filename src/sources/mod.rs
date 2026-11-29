@@ -1,26 +1,34 @@
 // ============================================================================
 // Module:       sources
 // Description:  Every place sessions come from (this machine, running WSL
-//               distributions, SSH hosts) and the merge into one view.
+//               distributions, SSH hosts, the claude.ai account) and the
+//               merge into one view.
 //
 // Dependencies: crate::store for local reading; submodules wsl (discovery),
-//               ssh (remote streams), stream (the frame format)
+//               ssh (remote streams), stream (the frame format), claude_ai
+//               (the account's sessions)
 // ============================================================================
 
 //! Sources of sessions, and merging them.
 //!
 //! A source is anything that yields a [`SourceData`]: a [`Store`] over a
 //! Claude Code directory this process can read (the local one, or a WSL
-//! distribution's through `\\wsl.localhost`), or an SSH host streaming
-//! frames from its own claudemon. [`Sources::collect`] tags each session
-//! with where it runs and sums the rest, so the UI and reports see one
-//! machine-spanning picture plus a status line per source.
+//! distribution's through `\\wsl.localhost`), an SSH host streaming
+//! frames from its own claudemon, or the claude.ai account's sessions,
+//! mirrored to disk in the background. [`Sources::collect`] tags each
+//! session with where it runs and sums the rest, so the UI and reports see
+//! one machine-spanning picture plus a status line per source.
 //!
 //! WSL distributions come and go, so they are rediscovered every
 //! [`WSL_RESCAN`]. A remote source whose last frame is older than
 //! [`Query::stale_after`] keeps its calendar figures (still true) but
 //! contributes no live sessions (no longer known).
+//!
+//! The claude.ai source is told on every refresh which machines and
+//! directories the other sources cover, so a Remote Control session one of
+//! them already reads is not counted again.
 
+mod claude_ai;
 mod ssh;
 mod stream;
 mod wsl;
@@ -37,6 +45,8 @@ use crate::snapshot::{
     SourceStatus, Totals,
 };
 use crate::store::{self, Store};
+
+use claude_ai::{ClaudeAiSource, Known};
 
 pub(crate) use ssh::Target;
 pub(crate) use stream::encode;
@@ -55,6 +65,8 @@ pub(crate) struct SourceData {
     pub(crate) daily: Vec<DailyTotal>,
     /// Its per-model totals.
     pub(crate) models: Vec<ModelTotal>,
+    /// The Remote Control machine id of the machine it reads, when known.
+    pub(crate) machine_id: Option<String>,
 }
 
 impl SourceData {
@@ -65,6 +77,7 @@ impl SourceData {
             totals: store.totals(),
             daily: store.daily(query.days),
             models: store.models(),
+            machine_id: store.machine_id(),
         }
     }
 }
@@ -130,24 +143,42 @@ pub(crate) struct Sources {
     local: Option<Named>,
     wsl: Option<Wsl>,
     ssh: Vec<ssh::SshSource>,
+    claude_ai: Option<ClaudeAiSource>,
 }
 
 impl Sources {
     /// Sources reading `local` (if any), WSL distributions matching `wsl`
-    /// (if any), and each SSH `target`. SSH connections start at once.
+    /// (if any), each SSH `target`, and, when `claude_ai` names the Claude
+    /// Code directory whose sign-in to use, the claude.ai account. SSH
+    /// connections and the claude.ai mirror start at once.
     pub(crate) fn new(
         query: Query,
         local: Option<Store>,
         wsl: Option<WslFilter>,
         targets: Vec<Target>,
+        claude_ai: Option<PathBuf>,
     ) -> Self {
+        let local = local.map(|store| Named {
+            name: "local".to_owned(),
+            kind: SourceKind::Local,
+            store,
+        });
+        let claude_ai = claude_ai.map(|config_dir| {
+            let known = Known {
+                machine_ids: local
+                    .iter()
+                    .filter_map(|named| named.store.machine_id())
+                    .collect(),
+                dirs: local
+                    .iter()
+                    .map(|named| named.store.config_dir().to_path_buf())
+                    .collect(),
+            };
+            ClaudeAiSource::start(config_dir, query.days, query.all, known)
+        });
         Self {
             query,
-            local: local.map(|store| Named {
-                name: "local".to_owned(),
-                kind: SourceKind::Local,
-                store,
-            }),
+            local,
             wsl: wsl.map(|filter| Wsl {
                 filter,
                 stores: Vec::new(),
@@ -157,16 +188,18 @@ impl Sources {
                 .into_iter()
                 .map(|target| ssh::SshSource::start(target, query))
                 .collect(),
+            claude_ai,
         }
     }
 
     /// Whether any source is remote, so a one-shot report should wait for it.
     pub(crate) fn has_remote(&self) -> bool {
-        !self.ssh.is_empty()
+        !self.ssh.is_empty() || self.claude_ai.is_some()
     }
 
-    /// Re-reads the local and WSL directories, rediscovering WSL when due.
-    /// SSH sources update on their own threads.
+    /// Re-reads the local and WSL directories, rediscovering WSL when due,
+    /// and the claude.ai mirror. SSH sources and the mirror's downloads
+    /// update on their own threads.
     pub(crate) fn refresh(&mut self) {
         if let Some(local) = &mut self.local {
             local.store.refresh();
@@ -179,6 +212,32 @@ impl Sources {
                 named.store.refresh();
             }
         }
+        let known = self.known();
+        if let Some(claude_ai) = &mut self.claude_ai {
+            claude_ai.set_known(known);
+            claude_ai.store_mut().refresh();
+        }
+    }
+
+    /// The machines and directories every source but claude.ai covers.
+    fn known(&self) -> Known {
+        let stores: Vec<&Named> = self
+            .local
+            .iter()
+            .chain(self.wsl.iter().flat_map(|wsl| wsl.stores.iter()))
+            .collect();
+        let mut machine_ids: std::collections::HashSet<String> = stores
+            .iter()
+            .filter_map(|named| named.store.machine_id())
+            .collect();
+        machine_ids.extend(self.ssh.iter().filter_map(ssh::SshSource::machine_id));
+        Known {
+            machine_ids,
+            dirs: stores
+                .iter()
+                .map(|named| named.store.config_dir().to_path_buf())
+                .collect(),
+        }
     }
 
     /// Writes each store's parse cache if due (`force`: regardless).
@@ -186,10 +245,21 @@ impl Sources {
         let stores = self
             .local
             .iter_mut()
-            .chain(self.wsl.iter_mut().flat_map(|wsl| wsl.stores.iter_mut()));
-        for named in stores {
-            if let Err(error) = named.store.save_cache(force) {
-                log::warn!("could not save the {} parse cache: {error:#}", named.name);
+            .map(|named| (named.name.as_str(), &mut named.store))
+            .chain(
+                self.wsl
+                    .iter_mut()
+                    .flat_map(|wsl| wsl.stores.iter_mut())
+                    .map(|named| (named.name.as_str(), &mut named.store)),
+            )
+            .chain(
+                self.claude_ai
+                    .iter_mut()
+                    .map(|source| (claude_ai::NAME, source.store_mut())),
+            );
+        for (name, store) in stores {
+            if let Err(error) = store.save_cache(force) {
+                log::warn!("could not save the {name} parse cache: {error:#}");
             }
         }
     }
@@ -205,6 +275,9 @@ impl Sources {
         for named in stores {
             named.store.set_include_all(all);
         }
+        if let Some(claude_ai) = &mut self.claude_ai {
+            claude_ai.store_mut().set_include_all(all);
+        }
         let targets: Vec<Target> = self.ssh.iter().map(|s| s.target().clone()).collect();
         self.ssh.clear();
         self.ssh = targets
@@ -213,10 +286,18 @@ impl Sources {
             .collect();
     }
 
-    /// Waits until every SSH source has sent a frame or failed, or `timeout`.
+    /// Waits until every SSH source has sent a frame or failed, and the
+    /// claude.ai mirror has finished a pass, or `timeout`.
     pub(crate) fn wait_for_remotes(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
-        while Instant::now() < until && !self.ssh.iter().all(ssh::SshSource::settled) {
+        let settled = |sources: &Self| {
+            sources.ssh.iter().all(ssh::SshSource::settled)
+                && sources
+                    .claude_ai
+                    .as_ref()
+                    .is_none_or(ClaudeAiSource::settled)
+        };
+        while Instant::now() < until && !settled(self) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -256,6 +337,26 @@ impl Sources {
                 source.command_line(),
                 report.message,
                 age.map(|age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX)),
+                &data,
+            );
+            parts.push((status, data));
+        }
+        if let Some(source) = &self.claude_ai {
+            let report = source.report();
+            let mut data = SourceData::from_store(source.store(), &self.query);
+            if report.stale {
+                // The sidecars say what was live when it last worked.
+                data.sessions.clear();
+            }
+            let status = status_for(
+                claude_ai::NAME,
+                SourceKind::ClaudeAi,
+                report.health,
+                source.location(),
+                report.message,
+                report
+                    .synced
+                    .map(|age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX)),
                 &data,
             );
             parts.push((status, data));
@@ -435,6 +536,7 @@ mod tests {
                 sessions: 1,
                 totals,
             }],
+            machine_id: None,
         };
         let status = status_for(
             name,

@@ -89,6 +89,12 @@ pub(crate) fn cache_path_for(source: &str) -> Option<PathBuf> {
     cache::named_path(&format!("history-{slug}"))
 }
 
+/// A directory named `name` beside the parse caches, for data a source
+/// keeps between runs (the claude.ai mirror).
+pub(crate) fn data_dir(name: &str) -> Option<PathBuf> {
+    cache::named_path(name).map(|path| path.with_extension(""))
+}
+
 /// The local calendar periods, fixed at one instant.
 #[derive(Clone, Copy, Debug)]
 struct Calendar {
@@ -140,6 +146,7 @@ pub(crate) struct Store {
     cache_loaded: bool,
     dirty: bool,
     last_save: Instant,
+    machine_id: std::cell::OnceCell<Option<String>>,
 }
 
 impl Store {
@@ -157,6 +164,7 @@ impl Store {
             cache_loaded: false,
             dirty: false,
             last_save: Instant::now(),
+            machine_id: std::cell::OnceCell::new(),
         }
     }
 
@@ -168,6 +176,15 @@ impl Store {
     /// The config directory being read.
     pub(crate) fn config_dir(&self) -> &Path {
         &self.config_dir
+    }
+
+    /// The Remote Control machine id Claude Code recorded for this
+    /// directory, read once. claude.ai tags the sessions this machine
+    /// bridges with it, which is how they are recognised as already counted.
+    pub(crate) fn machine_id(&self) -> Option<String> {
+        self.machine_id
+            .get_or_init(|| live::machine_id(&self.config_dir))
+            .clone()
     }
 
     /// Re-reads the sidecars and appends anything new from the transcripts.
@@ -580,8 +597,13 @@ fn days_before(date: Date, days: i64) -> Date {
         .unwrap_or(date)
 }
 
-/// Whether a file stem is a session UUID (subagent transcripts are not).
+/// Whether a file stem is a session id: a UUID, as Claude Code names its
+/// transcripts, or a claude.ai `session_…` id, as the claude.ai mirror
+/// names its own. Subagent transcripts (`agent-…`) are neither.
 fn is_session_id(id: &str) -> bool {
+    if let Some(rest) = id.strip_prefix("session_") {
+        return !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    }
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
@@ -640,6 +662,15 @@ mod tests {
         assert!(
             !is_session_id("43f6f42e20c045829429ffe434c0067e"),
             "hyphens are required"
+        );
+        assert!(
+            is_session_id("session_01W2BaQjRy495GFK5BavEk3F"),
+            "a claude.ai session id is one"
+        );
+        assert!(!is_session_id("session_"), "but not an empty one");
+        assert!(
+            !is_session_id("session_../x"),
+            "nor one with path characters"
         );
         Ok(())
     }

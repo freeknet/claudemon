@@ -143,6 +143,11 @@ struct Cli {
     #[arg(long)]
     wsl: bool,
 
+    /// Do not read the sessions on your claude.ai account (Remote Control
+    /// sessions on other machines, and cloud sessions)
+    #[arg(long)]
+    no_claude_ai: bool,
+
     /// Print one JSON snapshot per line, every interval, until stdout
     /// closes. This is what an SSH source runs on the remote host.
     #[arg(long, conflicts_with_all = ["once", "json"])]
@@ -158,6 +163,7 @@ struct Resolved {
     days: usize,
     wsl: Option<WslFilter>,
     targets: Vec<Target>,
+    claude_ai: bool,
 }
 
 impl Resolved {
@@ -237,6 +243,7 @@ fn resolve(cli: &Cli, file: &config::Config) -> anyhow::Result<Resolved> {
     Ok(Resolved {
         wsl,
         targets,
+        claude_ai: !cli.no_claude_ai && file.claude_ai.unwrap_or(true),
         settings: Settings {
             window,
             budget,
@@ -317,6 +324,7 @@ where
         Some(local),
         resolved.wsl.clone(),
         resolved.targets.clone(),
+        resolved.claude_ai.then(|| resolved.claude_dir.clone()),
     );
     let stdout_is_terminal = std::io::stdout().is_terminal();
     if cli.json || cli.once || !stdout_is_terminal {
@@ -538,6 +546,22 @@ mod tests {
             Cli::try_parse_from(["claudemon", "--stream", "--json"]).is_err(),
             "--stream stands alone"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn claude_ai_is_on_unless_turned_off() -> anyhow::Result<()> {
+        let none = config::Config::default();
+        let default = resolve(&Cli::try_parse_from(["claudemon"])?, &none)?;
+        assert!(default.claude_ai, "on by default");
+        let flag = resolve(
+            &Cli::try_parse_from(["claudemon", "--no-claude-ai"])?,
+            &none,
+        )?;
+        assert!(!flag.claude_ai, "--no-claude-ai turns it off");
+        let off = config::parse("claude_ai = false\n")?;
+        let file = resolve(&Cli::try_parse_from(["claudemon"])?, &off)?;
+        assert!(!file.claude_ai, "so does the config file");
         Ok(())
     }
 

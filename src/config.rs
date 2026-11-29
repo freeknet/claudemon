@@ -48,6 +48,11 @@ pub(crate) const TEMPLATE: &str = r#"# claudemon configuration. Every setting is
 # Height of the detail pane, in rows.
 # detail_rows = 12
 
+# Also show the sessions on your claude.ai account: Remote Control sessions
+# on other machines, and cloud sessions. Uses Claude Code's own claude.ai
+# sign-in; set to false to read local files only.
+# claude_ai = true
+
 # More places to read sessions from, one [[source]] table each.
 #
 # Running WSL distributions, read through \wsl.localhost (Windows only).
@@ -82,6 +87,8 @@ pub(crate) struct Config {
     pub(crate) bell: Option<bool>,
     /// Detail pane height.
     pub(crate) detail_rows: Option<u16>,
+    /// Whether the claude.ai account's sessions are read.
+    pub(crate) claude_ai: Option<bool>,
     /// Extra sources, from `[[source]]` tables.
     #[serde(default, rename = "source")]
     pub(crate) sources: Vec<SourceConfig>,

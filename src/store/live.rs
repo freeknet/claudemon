@@ -69,9 +69,60 @@ pub(super) fn load(config_dir: &Path) -> HashMap<String, LiveMeta> {
     out
 }
 
+/// The Remote Control machine id in Claude Code's global settings for
+/// `config_dir`: `<config_dir>/.claude.json` when `$CLAUDE_CONFIG_DIR`
+/// moved it there, else `.claude.json` beside the directory (in the home
+/// directory, for the default `~/.claude`).
+pub(super) fn machine_id(config_dir: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Global {
+        remote_control_machine_id: Option<String>,
+    }
+    let inside = config_dir.join(".claude.json");
+    let beside = config_dir
+        .parent()
+        .map(|parent| parent.join(".claude.json"));
+    [Some(inside), beside]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| fs::read(path).ok())
+        .find_map(|text| serde_json::from_slice::<Global>(&text).ok())
+        .and_then(|global| global.remote_control_machine_id)
+        .filter(|id| !id.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::LiveMeta;
+
+    #[test]
+    fn the_machine_id_is_read_from_beside_the_directory() -> anyhow::Result<()> {
+        let home = std::env::temp_dir().join(format!("claudemon-machine-{}", std::process::id()));
+        let dir = home.join(".claude");
+        std::fs::create_dir_all(&dir)?;
+        assert_eq!(super::machine_id(&dir), None, "none recorded");
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"numStartups":3,"remoteControlMachineId":"5406-abc"}"#,
+        )?;
+        assert_eq!(
+            super::machine_id(&dir).as_deref(),
+            Some("5406-abc"),
+            "read from the home directory"
+        );
+        std::fs::write(
+            dir.join(".claude.json"),
+            r#"{"remoteControlMachineId":"inside"}"#,
+        )?;
+        assert_eq!(
+            super::machine_id(&dir).as_deref(),
+            Some("inside"),
+            "a file inside the directory wins"
+        );
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
 
     #[test]
     fn a_sidecar_parses_with_unknown_fields() -> anyhow::Result<()> {

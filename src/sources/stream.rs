@@ -35,6 +35,10 @@ struct Frame {
     totals: Totals,
     daily: Vec<DailyTotal>,
     models: Vec<ModelTotal>,
+    /// The host's Remote Control machine id, so a reader also following
+    /// claude.ai can tell which of those sessions this host already reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine_id: Option<String>,
 }
 
 /// One line of the stream for `data`, without the newline.
@@ -49,6 +53,7 @@ pub(crate) fn encode(data: &SourceData) -> anyhow::Result<String> {
         totals: data.totals,
         daily: data.daily.clone(),
         models: data.models.clone(),
+        machine_id: data.machine_id.clone(),
     };
     Ok(serde_json::to_string(&frame)?)
 }
@@ -102,6 +107,7 @@ pub(super) fn decode(line: &str) -> Result<Decoded, String> {
         totals: frame.totals,
         daily: frame.daily,
         models: frame.models,
+        machine_id: frame.machine_id,
     })))
 }
 
