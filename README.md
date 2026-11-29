@@ -16,9 +16,12 @@ context window is, and what each session is doing. It is for anyone running
 several Claude Code sessions at once who wants to know which one to throttle
 back before a rate limit or a bill says so.
 
-By default it reads only local files (`~/.claude/projects/**.jsonl`, each
+It reads Claude Code's local files (`~/.claude/projects/**.jsonl`, each
 session's subagent transcripts, and the `~/.claude/sessions/*.json`
-sidecars); nothing leaves your machine. It can also read
+sidecars) and, signed in as Claude Code is, the sessions on your
+[claude.ai account](#remote-control-and-cloud-sessions): Remote Control
+sessions on other machines, and cloud sessions. `--no-claude-ai` keeps it to
+local files, with nothing sent anywhere. It can also read
 [WSL distributions and other machines over SSH](#more-machines-wsl-and-ssh).
 
 ## Quick start
@@ -43,7 +46,7 @@ Five views, switched with <kbd>Tab</kbd> or <kbd>1</kbd>–<kbd>5</kbd>:
 | **Projects** | sessions grouped by working directory | the project's sessions, busiest first |
 | **Models** | usage per model across all sessions, with each model's share of this month's spend | list prices, context window, usage per period |
 | **History** | one row per day with a bar chart | the selected day, calendar totals, a 30-day chart |
-| **Sources** | this machine, each WSL distribution and SSH host, with its state | where it reads from, its last error, its figures |
+| **Sources** | this machine, each WSL distribution and SSH host, and claude.ai, with its state | where it reads from, its last error, its figures |
 
 Above the table, KPI tiles show live sessions, total load, spend per hour,
 today, this month, and how many sessions are over budget.
@@ -56,7 +59,7 @@ today, this month, and how many sessions are over budget.
 | <kbd>↑</kbd><kbd>↓</kbd> / <kbd>j</kbd><kbd>k</kbd>, <kbd>PgUp</kbd><kbd>PgDn</kbd>, <kbd>g</kbd>/<kbd>G</kbd> | move |
 | <kbd>/</kbd> | filter by name, project, model, id or state |
 | <kbd>s</kbd> / <kbd>S</kbd> | cycle sort key / reverse it |
-| <kbd>c</kbd> | copy `claude --resume <id>` for the selected session |
+| <kbd>c</kbd> | copy `claude --resume <id>` for the selected session (its claude.ai link, for a claude.ai session) |
 | <kbd>o</kbd> | open the session's working directory |
 | <kbd>a</kbd> | include sessions that ended long ago |
 | <kbd>+</kbd> / <kbd>-</kbd> | raise / lower the budget |
@@ -95,11 +98,6 @@ per refresh crosses the network.
   Sources view shows each host's state and its last error in plain words.
 - `CLAUDEMON_SSH` names a different ssh client to run.
 
-Remote Control sessions are covered by adding the machine that runs them.
-Claude Code cloud sessions (claude.ai/code) are not: their transcripts never
-reach a machine you control, and no documented interface reports their
-usage per session.
-
 ```toml
 [[source]]
 wsl = "auto"
@@ -108,6 +106,37 @@ wsl = "auto"
 ssh = "devbox"                       # any ssh destination
 command = "~/.cargo/bin/claudemon"   # optional
 ```
+
+## Remote Control and cloud sessions
+
+Every session on your claude.ai account is shown too, as the `claude.ai`
+source: Remote Control sessions running on other machines, and cloud
+sessions started from claude.ai/code, the desktop app or a phone. They get
+the same live status, rates, spend, context and history as local ones; the
+detail pane's entrypoint says `cloud` or `remote-control (<machine>)`, and
+<kbd>c</kbd> copies the session's claude.ai link.
+
+- It uses the claude.ai sign-in Claude Code already has
+  (`~/.claude/.credentials.json`, or the login keychain on macOS). claudemon
+  only reads it: it never refreshes or stores the token, so if the sign-in
+  expires, opening Claude Code renews it.
+- Requests go to `api.anthropic.com` through the system `curl`
+  (`CLAUDEMON_CURL` names another). The token is passed on curl's standard
+  input, never on its command line.
+- This is the interface Claude Code itself uses. Anthropic does not document
+  it for other programs, so it may change; the Sources view says so in plain
+  words if it stops working.
+- Sessions are mirrored to the claudemon cache directory, keeping only what
+  is shown (response usage, model, tool names, typed prompts), so later runs
+  fetch only what is new. The first run downloads every session updated in
+  the last `--days` (30 by default) and can take several minutes; the
+  dashboard is usable meanwhile, and the Sources view shows progress.
+- Sessions another source already reads are not counted twice. A Remote
+  Control session is tagged with the machine running it, and is left to this
+  machine's, a WSL distribution's or an SSH host's source when it matches
+  one (an SSH host needs this claudemon version to report its tag). An
+  untagged one is matched to a local transcript by its first response.
+- `--no-claude-ai`, or `claude_ai = false` in the config, turns it off.
 
 ## What the numbers mean
 
@@ -147,6 +176,7 @@ claudemon --init-config
 | `--days <N>` | | `30` |
 | `--wsl` | `[[source]] wsl = "auto"` | off |
 | `--ssh <HOST>` (repeatable) | `[[source]] ssh = "HOST"` | none |
+| `--no-claude-ai` | `claude_ai` | on |
 | `--no-cache` | | reindex every run |
 | `--config <FILE>` | | the path above |
 

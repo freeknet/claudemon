@@ -10,6 +10,17 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Every session on your claude.ai account: Remote Control sessions running on
+  other machines, and cloud sessions started from claude.ai/code, the desktop
+  app or a phone. They appear as the `claude.ai` source with live status,
+  rates, spend and history, using Claude Code's own claude.ai sign-in. On by
+  default; `--no-claude-ai` or `claude_ai = false` turns it off. Sessions
+  another source already reads (this machine, WSL, SSH hosts) are not counted
+  twice.
+- <kbd>c</kbd> on a claude.ai session copies its claude.ai link.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

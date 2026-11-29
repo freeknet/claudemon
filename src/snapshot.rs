@@ -195,9 +195,14 @@ impl Snapshot {
         self.context as f64 / self.context_window.max(1) as f64
     }
 
-    /// The command that reopens this session in Claude Code.
+    /// The command that reopens this session in Claude Code: for a session
+    /// known only from claude.ai, its page there.
     pub(crate) fn resume_command(&self) -> String {
-        format!("claude --resume {}", self.id)
+        if self.id.starts_with("session_") {
+            format!("https://claude.ai/code/{}", self.id)
+        } else {
+            format!("claude --resume {}", self.id)
+        }
     }
 }
 
@@ -304,6 +309,10 @@ pub(crate) enum SourceKind {
     Wsl,
     /// A remote machine's, streamed from `claudemon --stream` over SSH.
     Ssh,
+    /// The claude.ai account: Remote Control sessions on other machines,
+    /// and cloud sessions.
+    #[serde(rename = "claude.ai")]
+    ClaudeAi,
 }
 
 impl SourceKind {
@@ -313,6 +322,7 @@ impl SourceKind {
             Self::Local => "local",
             Self::Wsl => "wsl",
             Self::Ssh => "ssh",
+            Self::ClaudeAi => "claude.ai",
         }
     }
 }

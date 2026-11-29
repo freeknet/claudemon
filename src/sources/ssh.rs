@@ -201,6 +201,15 @@ impl SshSource {
         }
     }
 
+    /// The host's Remote Control machine id, once a frame has carried it.
+    pub(super) fn machine_id(&self) -> Option<String> {
+        let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        shared
+            .data
+            .as_ref()
+            .and_then(|data| data.machine_id.clone())
+    }
+
     /// Whether a first frame or a failure has been seen.
     pub(super) fn settled(&self) -> bool {
         let shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
