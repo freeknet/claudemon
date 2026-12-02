@@ -10,6 +10,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `claudemon --memory`: the memory held by the Claude desktop app's
+  processes and by each Claude Code session's process, matched to its
+  session by name, status and idle time (`--json` for JSON).
+- `claudemon --memory-watch DURATION`: samples that memory on an interval
+  and reports which processes grew steadily and what was given back;
+  `--memory-log FILE` keeps every sample as CSV.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added
