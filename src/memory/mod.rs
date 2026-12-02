@@ -469,6 +469,150 @@ fn findings(sample: &Sample) -> Vec<String> {
     notes
 }
 
+/// The sessions `--kill-idle` would end: status exactly `idle` (never
+/// `busy`, or `waiting` on a prompt) for at least `min_idle`.
+fn idle_sessions(sample: &Sample, min_idle: Duration) -> Vec<&Entry> {
+    let min_secs = i64::try_from(min_idle.as_secs()).unwrap_or(i64::MAX);
+    sample
+        .processes
+        .iter()
+        .filter(|entry| {
+            entry.role == Role::CodeSession
+                && entry.session.as_ref().is_some_and(|session| {
+                    session.status.as_deref() == Some("idle")
+                        && session.idle_secs.is_some_and(|secs| secs >= min_secs)
+                })
+        })
+        .collect()
+}
+
+/// `--kill-idle`: lists the Claude Code sessions idle for at least
+/// `min_idle` and, when `confirmed`, ends their processes. A session's
+/// transcript stays on disk; reopening it starts a fresh process.
+///
+/// # Errors
+///
+/// Returns an error when the process listing cannot be taken.
+pub(crate) fn kill_idle(
+    claude_dir: &Path,
+    min_idle: Duration,
+    confirmed: bool,
+) -> anyhow::Result<String> {
+    let before = sample(claude_dir)?;
+    let targets = idle_sessions(&before, min_idle);
+    let mut out = String::new();
+    if targets.is_empty() {
+        let _ = writeln!(
+            out,
+            "No Claude Code session has been idle for {} or more.",
+            format::window(min_idle)
+        );
+        return Ok(out);
+    }
+    let held: u64 = targets.iter().map(|entry| entry.bytes()).sum();
+    let _ = writeln!(
+        out,
+        "{} session(s) idle for {} or more, holding {}:\n",
+        targets.len(),
+        format::window(min_idle),
+        bytes(held)
+    );
+    let mut ended = 0_usize;
+    for entry in &targets {
+        let (label, idle) = entry.session.as_ref().map_or_else(
+            || (String::new(), String::new()),
+            |session| {
+                (
+                    session.label(),
+                    session.idle_secs.map(format::age).unwrap_or_default(),
+                )
+            },
+        );
+        let outcome = if !confirmed {
+            "would end".to_owned()
+        } else {
+            match probe::terminate(entry.pid) {
+                Ok(()) => {
+                    ended += 1;
+                    "ended".to_owned()
+                }
+                Err(error) => format!("failed: {error:#}"),
+            }
+        };
+        let _ = writeln!(
+            out,
+            "{:>7}  {:<40} {:>5} {:>11}  {outcome}",
+            entry.pid,
+            format::truncate(&label, 40),
+            idle,
+            bytes(entry.bytes())
+        );
+    }
+    if !confirmed {
+        let _ = writeln!(
+            out,
+            "\nNothing was ended. Run again with --yes to end these processes; \
+             their transcripts stay, and reopening a session starts it afresh."
+        );
+        return Ok(out);
+    }
+    // Let the processes go and the app react before measuring again.
+    std::thread::sleep(Duration::from_secs(3));
+    if let Ok(after) = sample(claude_dir) {
+        let was = before.desktop() + before.code();
+        let now = after.desktop() + after.code();
+        let _ = writeln!(
+            out,
+            "\nEnded {ended} of {}. Claude's processes held {} before and {} now ({}).",
+            targets.len(),
+            bytes(was),
+            bytes(now),
+            delta(now as i64 - was as i64)
+        );
+        let gone: Vec<&Entry> = targets
+            .iter()
+            .filter(|target| after.processes.iter().all(|e| e.pid != target.pid))
+            .copied()
+            .collect();
+        let removed = remove_sidecars(claude_dir, &gone);
+        if removed > 0 {
+            let _ = writeln!(
+                out,
+                "Removed {removed} sidecar(s) the ended processes left behind, \
+                 so nothing still lists those sessions as running."
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes `sessions/<pid>.json` for each ended process, as a clean exit
+/// would have; a forced end leaves it. A file is removed only while it
+/// still names the same pid and session. Returns how many were removed.
+fn remove_sidecars(claude_dir: &Path, ended: &[&Entry]) -> usize {
+    let mut removed = 0;
+    for entry in ended {
+        let Some(session) = &entry.session else {
+            continue;
+        };
+        let path = claude_dir
+            .join("sessions")
+            .join(format!("{}.json", entry.pid));
+        let Ok(text) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_slice::<live::LiveMeta>(&text) else {
+            continue;
+        };
+        let same =
+            meta.pid == Some(entry.pid) && meta.session_id.as_deref() == Some(session.id.as_str());
+        if same && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// `--memory --json`: one sample as JSON.
 ///
 /// # Errors
@@ -778,9 +922,13 @@ fn csv_field(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, SessionInfo, build, bytes, classify, csv_field, fit, helper_type};
+    use super::{
+        Role, SessionInfo, build, bytes, classify, csv_field, fit, helper_type, idle_sessions,
+        remove_sidecars,
+    };
     use crate::memory::probe::Proc;
     use std::collections::HashMap;
+    use std::time::Duration;
 
     fn proc(pid: u32, name: &str, exe: &str, command: &str, private: u64) -> Proc {
         Proc {
@@ -875,6 +1023,76 @@ mod tests {
             notes.iter().any(|n| n.contains("idle for more than")),
             "a long-idle session is called out: {notes:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_long_idle_sessions_are_kill_candidates() -> anyhow::Result<()> {
+        let mut sessions = HashMap::new();
+        for (pid, status, idle) in [
+            (1, "idle", 200_000),
+            (2, "busy", 200_000),
+            (3, "waiting", 200_000),
+            (4, "idle", 60),
+        ] {
+            sessions.insert(
+                pid,
+                SessionInfo {
+                    id: pid.to_string(),
+                    name: None,
+                    status: Some(status.to_owned()),
+                    idle_secs: Some(idle),
+                    entrypoint: None,
+                },
+            );
+        }
+        let procs = (1..=5)
+            .map(|pid| proc(pid, "claude.exe", CODE, "", 1))
+            .collect();
+        let sample = build(procs, &sessions, jiff::Timestamp::UNIX_EPOCH);
+        let pids: Vec<u32> = idle_sessions(&sample, Duration::from_secs(86_400))
+            .iter()
+            .map(|entry| entry.pid)
+            .collect();
+        assert_eq!(pids, [1], "busy, waiting, recent and untracked are spared");
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_matching_sidecar_is_removed() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("claudemon-sidecar-{}", std::process::id()));
+        let sessions_dir = dir.join("sessions");
+        std::fs::create_dir_all(&sessions_dir)?;
+        std::fs::write(sessions_dir.join("7.json"), r#"{"pid":7,"sessionId":"a"}"#)?;
+        std::fs::write(
+            sessions_dir.join("8.json"),
+            r#"{"pid":8,"sessionId":"other"}"#,
+        )?;
+        let mut sessions = HashMap::new();
+        for (pid, id) in [(7, "a"), (8, "b")] {
+            sessions.insert(
+                pid,
+                SessionInfo {
+                    id: id.to_owned(),
+                    name: None,
+                    status: Some("idle".to_owned()),
+                    idle_secs: Some(1),
+                    entrypoint: None,
+                },
+            );
+        }
+        let procs = [7, 8]
+            .map(|pid| proc(pid, "claude.exe", CODE, "", 1))
+            .into();
+        let sample = build(procs, &sessions, jiff::Timestamp::UNIX_EPOCH);
+        let ended: Vec<_> = sample.processes.iter().collect();
+        let removed = remove_sidecars(&dir, &ended);
+        let kept = sessions_dir.join("8.json").exists();
+        let gone = !sessions_dir.join("7.json").exists();
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(removed, 1, "one sidecar matched");
+        assert!(gone, "the matching sidecar is removed");
+        assert!(kept, "a sidecar naming another session is kept");
         Ok(())
     }
 

@@ -18,6 +18,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `claudemon --memory-watch DURATION`: samples that memory on an interval
   and reports which processes grew steadily and what was given back;
   `--memory-log FILE` keeps every sample as CSV.
+- `claudemon --kill-idle DURATION`: ends the processes of Claude Code
+  sessions idle for that long (never busy or waiting ones), freeing what
+  they hold. It only lists them unless `--yes` is given.
+- Durations accept a `d` suffix (`--kill-idle 1d`).
 
 ## [0.3.0] - 2026-11-28
 

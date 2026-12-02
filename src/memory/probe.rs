@@ -58,6 +58,34 @@ pub(crate) fn list() -> anyhow::Result<Vec<Proc>> {
     }
 }
 
+/// Ends process `pid` and, on Windows, every process it started (a
+/// session's MCP servers and shells would otherwise be orphaned).
+///
+/// # Errors
+///
+/// Returns an error when the platform tool cannot be run or refuses.
+pub(crate) fn terminate(pid: u32) -> anyhow::Result<()> {
+    let pid_text = pid.to_string();
+    let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+        // A console process has no window to close, so /F is the only way.
+        ("taskkill", vec!["/PID", &pid_text, "/T", "/F"])
+    } else {
+        ("kill", vec!["-TERM", &pid_text])
+    };
+    let status = Command::new(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| anyhow::anyhow!("could not run {program}: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        anyhow::bail!("{program} exited with {status}")
+    }
+}
+
 /// Windows: CIM through PowerShell, as JSON.
 fn list_windows() -> anyhow::Result<Vec<Proc>> {
     // `-InputObject @(...)` keeps a single match an array.

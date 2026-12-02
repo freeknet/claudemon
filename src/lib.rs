@@ -169,6 +169,21 @@ struct Cli {
     /// With --memory-watch: append every sample to this CSV file
     #[arg(long, value_name = "FILE", requires = "memory_watch")]
     memory_log: Option<PathBuf>,
+
+    /// End the processes of Claude Code sessions idle for DURATION or more
+    /// (e.g. 1d, 12h). Busy and waiting sessions are never touched. Lists
+    /// them only, unless --yes is given
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = format::parse_duration,
+        conflicts_with_all = ["once", "json", "stream", "memory", "memory_watch"],
+    )]
+    kill_idle: Option<Duration>,
+
+    /// With --kill-idle: really end the processes
+    #[arg(long, requires = "kill_idle")]
+    yes: bool,
 }
 
 /// Everything resolved from flags, the config file and defaults.
@@ -330,6 +345,13 @@ where
             log: cli.memory_log.clone(),
         };
         memory::watch(&resolved.claude_dir, &watch)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(min_idle) = cli.kill_idle {
+        print!(
+            "{}",
+            memory::kill_idle(&resolved.claude_dir, min_idle, cli.yes)?
+        );
         return Ok(ExitCode::SUCCESS);
     }
     if cli.memory {

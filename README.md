@@ -125,9 +125,19 @@ per process: a large rate with a high r² is memory taken and never given
 back. `--memory-log FILE` appends every process of every sample to a CSV,
 so a watch stopped with Ctrl-C loses nothing.
 
+The desktop app keeps a Claude Code process running for every session it
+has opened, idle or not, at roughly half a gigabyte each.
+`claudemon --kill-idle 1d` lists the sessions whose status has been `idle`
+for a day or more; add `--yes` to end their processes (on Windows with
+everything they started, such as MCP servers). Busy sessions and sessions
+waiting on a prompt are never touched. Transcripts stay on disk, so a
+session reopened afterwards resumes in a fresh process.
+
 ```bash
 claudemon --memory
 claudemon --memory-watch 1h --interval 30 --memory-log claude-memory.csv
+claudemon --kill-idle 1d          # list only
+claudemon --kill-idle 1d --yes    # end them
 ```
 
 ## What the numbers mean
