@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-/// Accepts a bare number of seconds or a suffixed one: `300`, `90s`, `5m`, `1h`.
+/// Accepts a bare number of seconds or a suffixed one: `300`, `90s`, `5m`, `1h`, `2d`.
 ///
 /// # Errors
 ///
@@ -28,6 +28,8 @@ pub(crate) fn parse_duration(input: &str) -> Result<Duration, String> {
         (rest, 60.0)
     } else if let Some(rest) = text.strip_suffix('h') {
         (rest, 3600.0)
+    } else if let Some(rest) = text.strip_suffix('d') {
+        (rest, 86_400.0)
     } else {
         (text.as_str(), 1.0)
     };
@@ -143,6 +145,7 @@ mod tests {
         assert_eq!(parse("5m")?, Duration::from_secs(300), "minutes");
         assert_eq!(parse("90s")?, Duration::from_secs(90), "seconds");
         assert_eq!(parse("1h")?, Duration::from_secs(3600), "hours");
+        assert_eq!(parse("1d")?, Duration::from_secs(86_400), "days");
         assert!(parse_duration("nope").is_err(), "words are refused");
         assert!(parse_duration("0").is_err(), "zero is refused");
         assert!(parse_duration("m").is_err(), "a bare suffix is refused");

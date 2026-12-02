@@ -19,6 +19,7 @@
 //! - `ui` draws one frame from the state and never mutates it.
 //! - `event` and `terminal` own the terminal: input, raw mode, teardown.
 //! - `report` prints the same data without a UI, as text or JSON.
+//! - `memory` measures the memory Claude's own processes hold.
 //!
 //! [`run`] wires them into the loop: draw, wait for an event, update, and
 //! re-read the transcripts once per refresh interval.
@@ -29,6 +30,7 @@ mod desktop;
 mod event;
 mod format;
 mod logging;
+mod memory;
 mod pricing;
 mod report;
 mod snapshot;
@@ -147,6 +149,41 @@ struct Cli {
     /// closes. This is what an SSH source runs on the remote host.
     #[arg(long, conflicts_with_all = ["once", "json"])]
     stream: bool,
+
+    /// Show how much memory the Claude desktop app and each Claude Code
+    /// session hold, and exit (with --json, as JSON)
+    #[arg(long, conflicts_with_all = ["once", "stream"])]
+    memory: bool,
+
+    /// Sample Claude's memory for DURATION (e.g. 30m, 2h), every --interval
+    /// seconds (10 here unless given), then report what grew and what was
+    /// given back
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = format::parse_duration,
+        conflicts_with_all = ["once", "json", "stream", "memory"],
+    )]
+    memory_watch: Option<Duration>,
+
+    /// With --memory-watch: append every sample to this CSV file
+    #[arg(long, value_name = "FILE", requires = "memory_watch")]
+    memory_log: Option<PathBuf>,
+
+    /// End the processes of Claude Code sessions idle for DURATION or more
+    /// (e.g. 1d, 12h). Busy and waiting sessions are never touched. Lists
+    /// them only, unless --yes is given
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = format::parse_duration,
+        conflicts_with_all = ["once", "json", "stream", "memory", "memory_watch"],
+    )]
+    kill_idle: Option<Duration>,
+
+    /// With --kill-idle: really end the processes
+    #[arg(long, requires = "kill_idle")]
+    yes: bool,
 }
 
 /// Everything resolved from flags, the config file and defaults.
@@ -295,6 +332,37 @@ where
         None => config::Config::default(),
     };
     let resolved = resolve(&cli, &file)?;
+    if let Some(duration) = cli.memory_watch {
+        let interval = cli
+            .interval
+            .filter(|secs| secs.is_finite())
+            .map_or(Duration::from_secs(10), |secs| {
+                Duration::from_secs_f64(secs.clamp(1.0, 3600.0))
+            });
+        let watch = memory::Watch {
+            duration,
+            interval,
+            log: cli.memory_log.clone(),
+        };
+        memory::watch(&resolved.claude_dir, &watch)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(min_idle) = cli.kill_idle {
+        print!(
+            "{}",
+            memory::kill_idle(&resolved.claude_dir, min_idle, cli.yes)?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.memory {
+        let sample = memory::sample(&resolved.claude_dir)?;
+        if cli.json {
+            println!("{}", memory::json(&sample)?);
+        } else {
+            print!("{}", memory::plain(&sample));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let cache_path = if cli.no_cache {
         None
     } else {

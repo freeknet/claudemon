@@ -25,27 +25,27 @@ use serde::Deserialize;
 /// One sidecar's contents.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LiveMeta {
+pub(crate) struct LiveMeta {
     /// The Claude Code process.
-    pub(super) pid: Option<u32>,
+    pub(crate) pid: Option<u32>,
     /// The session the process is running.
-    pub(super) session_id: Option<String>,
+    pub(crate) session_id: Option<String>,
     /// Its working directory.
-    pub(super) cwd: Option<String>,
+    pub(crate) cwd: Option<String>,
     /// The session's name.
-    pub(super) name: Option<String>,
+    pub(crate) name: Option<String>,
     /// `busy`, `idle`, `waiting`…
-    pub(super) status: Option<String>,
+    pub(crate) status: Option<String>,
     /// When `status` last changed, Unix milliseconds.
-    pub(super) status_updated_at: Option<i64>,
+    pub(crate) status_updated_at: Option<i64>,
     /// Claude Code's version.
-    pub(super) version: Option<String>,
+    pub(crate) version: Option<String>,
     /// How it was started.
-    pub(super) entrypoint: Option<String>,
+    pub(crate) entrypoint: Option<String>,
 }
 
 /// Every readable sidecar under `config_dir`, keyed by session id.
-pub(super) fn load(config_dir: &Path) -> HashMap<String, LiveMeta> {
+pub(crate) fn load(config_dir: &Path) -> HashMap<String, LiveMeta> {
     let mut out = HashMap::new();
     let Ok(entries) = fs::read_dir(config_dir.join("sessions")) else {
         return out;

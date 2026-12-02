@@ -22,7 +22,7 @@
 //! [`Store::models`], each a pure read.
 
 mod cache;
-mod live;
+pub(crate) mod live;
 mod transcript;
 
 use std::borrow::Cow;

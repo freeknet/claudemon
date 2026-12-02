@@ -28,6 +28,7 @@ cargo install --path .           # puts `claudemon` on your PATH
 claudemon                        # the dashboard
 claudemon --once                 # one plain-text snapshot
 claudemon --json                 # one JSON snapshot, for scripts and status bars
+claudemon --memory               # memory held by the desktop app and each session
 ```
 
 The first run indexes every transcript (seconds to a minute, depending on
@@ -107,6 +108,36 @@ wsl = "auto"
 [[source]]
 ssh = "devbox"                       # any ssh destination
 command = "~/.cargo/bin/claudemon"   # optional
+```
+
+## Memory: is Claude giving it back?
+
+`claudemon --memory` lists the Claude desktop app's processes (main,
+renderers, GPU, utilities) and every Claude Code process, each matched to
+its session through the session's sidecar, with its status, how long it has
+been idle, and the memory it holds. On Windows the figure is private bytes
+(commit charge), which is what a leak grows; elsewhere it is the resident
+set. `--memory --json` prints the same as JSON.
+
+`claudemon --memory-watch 2h` samples every 10 seconds (or `--interval`)
+for two hours, prints a line per sample, and ends with a fitted growth rate
+per process: a large rate with a high r² is memory taken and never given
+back. `--memory-log FILE` appends every process of every sample to a CSV,
+so a watch stopped with Ctrl-C loses nothing.
+
+The desktop app keeps a Claude Code process running for every session it
+has opened, idle or not, at roughly half a gigabyte each.
+`claudemon --kill-idle 1d` lists the sessions whose status has been `idle`
+for a day or more; add `--yes` to end their processes (on Windows with
+everything they started, such as MCP servers). Busy sessions and sessions
+waiting on a prompt are never touched. Transcripts stay on disk, so a
+session reopened afterwards resumes in a fresh process.
+
+```bash
+claudemon --memory
+claudemon --memory-watch 1h --interval 30 --memory-log claude-memory.csv
+claudemon --kill-idle 1d          # list only
+claudemon --kill-idle 1d --yes    # end them
 ```
 
 ## What the numbers mean
